@@ -150,15 +150,53 @@ fn persistable(clips: &[Clip]) -> Vec<&Clip> {
         .collect()
 }
 
-fn save(clips: &[Clip], path: Option<&PathBuf>) {
-    let Some(path) = path else { return };
-    let Ok(json) = serde_json::to_string(&persistable(clips)) else {
+/// What the history looked like at one moment, to be written to disk once the
+/// store's lock is let go. Taken under the lock, written outside it: every
+/// copy rewrites the file, and with images in it that is a long write, which
+/// used to hold the lock - and with it every history command, the picker
+/// included - for as long as the disk took.
+struct Snapshot {
+    seq: u64,
+    clips: Vec<Clip>,
+    path: PathBuf,
+}
+
+/// Take a snapshot of the history to save. Call with the store locked.
+fn snapshot(store: &Store) -> Option<Snapshot> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    Some(Snapshot {
+        seq: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        clips: persistable(&store.clips).into_iter().cloned().collect(),
+        path: store.path.clone()?,
+    })
+}
+
+/// Write a snapshot. Call with the store's lock released.
+///
+/// Two saves can now be under way at once - a copy and a pin, say - so the
+/// writes go one at a time, and a snapshot older than the one already on disk
+/// is dropped rather than written over it. Each goes to a temporary file that
+/// is then renamed into place, so a write cut short (WinT closed, the disk
+/// full) leaves the previous history whole rather than half a file.
+fn save(snapshot: Option<Snapshot>) {
+    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    let Some(snapshot) = snapshot else { return };
+    let Ok(json) = serde_json::to_string(&snapshot.clips) else {
         return;
     };
-    if let Some(parent) = path.parent() {
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if snapshot.seq <= *written {
+        return;
+    }
+    if let Some(parent) = snapshot.path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, json);
+    let temp = snapshot.path.with_extension(format!("json.{}.tmp", snapshot.seq));
+    if std::fs::write(&temp, json).is_ok() && std::fs::rename(&temp, &snapshot.path).is_ok() {
+        *written = snapshot.seq;
+    } else {
+        let _ = std::fs::remove_file(&temp);
+    }
 }
 
 fn load(path: &PathBuf) -> Vec<Clip> {
@@ -208,7 +246,7 @@ pub fn set_recording(on: bool) -> bool {
 /// which is the existing one moved back to the top when the same content was
 /// copied again.
 fn remember(mut clip: Clip) -> Option<Clip> {
-    let stored = {
+    let (stored, pending) = {
         let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
         let duplicate = store.clips.iter().position(|row| {
             row.kind == clip.kind
@@ -231,10 +269,10 @@ fn remember(mut clip: Clip) -> Option<Clip> {
         }
         store.clips.insert(0, clip);
         trim(&mut store.clips);
-        let path = store.path.clone();
-        save(&store.clips, path.as_ref());
-        store.clips.first().cloned()
-    }?;
+        (store.clips.first().cloned(), snapshot(&store))
+    };
+    save(pending);
+    let stored = stored?;
     if let Some(app) = APP.get() {
         let _ = app.emit("clipboard:clip", stored.clone());
     }
@@ -250,11 +288,13 @@ pub fn history() -> Vec<Clip> {
 }
 
 fn mutate<F: FnOnce(&mut Vec<Clip>)>(change: F) -> Vec<Clip> {
-    let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
-    change(&mut store.clips);
-    let path = store.path.clone();
-    save(&store.clips, path.as_ref());
-    store.clips.clone()
+    let (clips, pending) = {
+        let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
+        change(&mut store.clips);
+        (store.clips.clone(), snapshot(&store))
+    };
+    save(pending);
+    clips
 }
 
 pub fn set_pinned(id: &str, pinned: bool) -> Vec<Clip> {

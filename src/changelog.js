@@ -45,6 +45,13 @@ window.wintChangelog = (() => {
         ["fix", "The first-run language choice can no longer leave its overlay up for good."],
         ["better", "Terminals' leftover-process warning opens at once and fills in, and stopping them shows which process it is on."],
         ["better", "Sidebar buttons show at once that they are working, and a slow media player can no longer pile up refreshes."],
+        ["fix", "A media player or browser that stops answering can no longer freeze the sidebar's media controls or leave them waiting for good. The last known state stays on screen."],
+        ["fix", "A torrent engine that stopped reading its commands could hang Restart, the watchdog and quitting. Commands to it now go through a queue that never waits."],
+        ["fix", "Keep awake, the repair tools and the packet capture can no longer wait for ever: each has a time limit and says when it ran out."],
+        ["fix", "Stall watch reported its own slow saves as system stalls. It now writes outside the lock its probe reads."],
+        ["fix", "Saved settings, window positions, the time tracker and the clipboard history are written to a temporary file and then moved into place, so a write cut short leaves the previous copy whole. The clipboard history no longer makes the picker wait while it saves."],
+        ["better", "WinT reads the time tracker, stall watch, torrent pace and keep-awake schedule in the background at start-up, instead of before the window can draw."],
+        ["fix", "Closing the window waits at most half a second to save where it was, instead of on the disk."],
       ],
     },
     {

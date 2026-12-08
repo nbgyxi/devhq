@@ -4518,7 +4518,7 @@ pub fn run() {
                 window_geometry::remember(app, window_geometry::MAIN, now);
                 // On the way out there is no settling left to wait for.
                 if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                    window_geometry::flush(app);
+                    window_geometry::flush_bounded(app, std::time::Duration::from_millis(300));
                 }
             }
             #[cfg(windows)]
@@ -4556,7 +4556,7 @@ pub fn run() {
                 // told to go. Every other shutdown chore below is about things
                 // that must not outlive WinT; this is the one about something
                 // that must.
-                window_geometry::flush(window.app_handle());
+                window_geometry::flush_bounded(window.app_handle(), std::time::Duration::from_millis(500));
                 // The sidebar is a shell appbar: leaving it registered would keep
                 // the work area shrunk, and the taskbar auto-hidden, after the
                 // process is gone.
