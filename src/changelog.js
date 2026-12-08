@@ -16,6 +16,18 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.6",
+      title: "Repairs in the new layout",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Every repair opens on how things stand now - services running, windows off-screen, connections up - in large type, with the repair's button beside it."],
+        ["better", "Rows still being read show by name as placeholders instead of a Reading line."],
+        ["better", "The status line sits in a footer along the bottom, with Inspect again and the related repairs, and keeps the last result after a repair redraws."],
+        ["better", "Every repair asks once, in WinT's own confirmation, instead of asking for a second click on the same button."],
+        ["better", "The output of the last run stays under the rows until the next one."],
+      ],
+    },
+    {
       version: "0.200.5",
       title: "Connections keeps its new name everywhere",
       date: "2026-12-08",

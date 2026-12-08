@@ -259,10 +259,9 @@
   }
 
   function contextActions(tool) {
-    if (tool.id === "repair-audio") return `<div class="win-context-actions"><button class="btn" data-related-tool="repair-swap">${icon("swap_calls")}Sound</button><i></i><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
-    // Sound carries its own footer: test sound, restart audio, Windows settings.
-    if (tool.id === "repair-swap") return "";
-    if (tool.repairId) return `<div class="win-context-actions"><span>Available targets and current state</span><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
+    // Every repair carries its own footer with Inspect again and the related
+    // repairs, so nothing is drawn above it.
+    if (tool.repairId) return "";
     return "";
   }
 
@@ -277,9 +276,23 @@
     const popped = window.wintShell?.isToolPopped?.(tool.id) || false;
     return `<header class="tool-head"><button class="btn back tool-back" type="button" data-close-win title="Back to the overview">${icon("arrow_back")}Back</button><span class="tool-plate">${icon(tool.icon)}</span><span class="tool-title">${window.wintShell?.sectionName?.(tool.id) ? `<span class="tool-crumb" data-section="">${esc(window.wintShell.sectionName(tool.id))}<i aria-hidden="true">›</i></span>` : ""}<strong>${esc(tool.name)}</strong><small>${esc(tool.hint)}</small></span>${window.wintMaturity?.badge(tool.id) ?? ""}<button class="tool-popout${popped ? " on" : ""}" data-popout-tool="${esc(tool.id)}">${icon("open_in_new")}${popped ? "Show window" : "Pop out"}</button><button class="tool-pin${pinned ? " on" : ""}" data-win-pin="${esc(tool.id)}">${icon("push_pin")}${pinned ? "Pinned" : "Pin"}</button><button class="tool-close" data-close-win title="Back to overview">${icon("close")}</button></header><div class="win-tool-body">${contextActions(tool)}${body}</div>`;
   }
+  // The last thing a tool said, so a footer drawn again after a re-render
+  // still shows it instead of going back to its opening line.
+  let lastStatus = { tool: "", message: "", tone: "" };
   function status(message, tone = "") {
+    lastStatus = { tool: active, message: String(message ?? ""), tone };
     const node = host?.querySelector("[data-win-status]");
-    if (node) { node.textContent = message; node.dataset.tone = tone; }
+    if (node) { node.textContent = message; node.dataset.tone = tone; node.title = String(message ?? ""); }
+  }
+  /** Zone 5 of the tool layout: the status line, never empty, and the related
+   *  actions. `fallback` is what it says before the tool has said anything. */
+  function foot(fallback, actions = "") {
+    const said = lastStatus.tool === active && lastStatus.message ? lastStatus : { message: fallback, tone: "" };
+    return `<footer class="tool-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" data-win-status data-tone="${esc(said.tone)}" title="${esc(said.message)}">${esc(said.message)}</span><span class="tool-foot-gap"></span>${actions}</footer>`;
+  }
+  /** Rows that are still coming, drawn by name so it is plain which ones. */
+  function skelRows(names) {
+    return names.map((name) => `<div class="skel-row" aria-busy="true"><strong>${esc(name)}</strong><i></i></div>`).join("");
   }
   function work(key, label, promise) {
     window.wintWork?.beginWork(key, label);
@@ -318,7 +331,6 @@
     if (active === "browser") renderBrowser(tool);
     if (active === "sidebar") renderSidebar(tool);
     if (active === "repair-swap") renderAudioChooser(tool);
-    else if (["repair-radio","repair-usb","repair-bounds","repair-wifi"].includes(active)) renderTargetRepair(tool);
     else if (active.startsWith("repair-")) renderRepair(tool);
   }
 
@@ -1271,15 +1283,188 @@
     const findingRows=issues.length?issues.map((p)=>{const glyph=p.status==='missing'?'folder_off':p.status==='duplicate'?'filter_none':'help';return `<div>${icon(glyph)}<span><strong>${esc(p.status)}</strong><small class="mono">${esc(p.value)} · ${esc(p.detail)}</small></span></div>`;}).join(''):`<div class="system-clean">${icon('check_circle')}No PATH findings in this scope.</div>`;
     root.innerHTML=`<aside class="system-vars"><div class="system-vars-actions"><button class="btn" data-win-refresh>${icon('refresh')}Scan again</button></div><div class="system-scopes"><button class="${systemScope==='user'?'on':''}" data-system-scope="user">${icon('person')}User</button><button class="${systemScope==='machine'?'on':''}" data-system-scope="machine">${icon('computer')}Machine</button></div><button class="system-var ${systemSelected==='Path'?'on':''}" data-system-var="Path">${icon('route')}<span><strong>Path</strong><small>${paths.length} entries · ${issues.length} findings</small></span></button>${varRows}<footer>${vars.length+1} variables in ${systemScope} scope</footer></aside><section class="system-path-panel"><header>${icon('route')}<strong>${systemScope==='user'?'User':'Machine'} PATH</strong><span>${paths.length} entries</span><i></i></header><div class="system-path-rows">${pathRows}</div></section><aside class="system-findings"><section><header>${icon('data_object')}<strong>${esc(selected.name)}</strong><small>${esc(systemScope)}</small></header><p class="mono">${esc(selected.value)}</p></section><section class="findings"><header>${icon('rule')}<strong>Findings</strong><small>${issues.length}</small></header>${findingRows}</section></aside>`;
   }
+  // The repairs, in the tool layout: what the repair would touch and how it
+  // stands now, the action next to it, the rows themselves, and a footer.
+  // Four of them act on one chosen target; the rest run as a whole.
+  const TARGET_REPAIRS = ["bounds", "wifi", "radio", "usb"];
+  // Named so the rows still being read are drawn in place as skeletons.
+  const REPAIR_PARTS = {
+    audio: ["Windows Audio", "Windows Audio Endpoint Builder"],
+    gpu: ["Display adapters", "Monitors"],
+    net: ["Flush resolver cache", "Reset Winsock catalog", "Clear ARP table", "Renew DHCP lease"],
+    shell: ["Windows Explorer", "Icon cache", "Thumbnail databases"],
+    spooler: ["Print Spooler", "Queued jobs"],
+    bounds: ["Open windows"],
+    wifi: ["Every connection on this machine", "Network adapters"],
+    radio: ["Network adapters", "Bluetooth devices"],
+    usb: ["USB devices"],
+  };
+  const REPAIR_READING = {
+    audio: "Reading audio services", gpu: "Reading display adapters", net: "Listing the reset steps",
+    shell: "Reading Explorer and its caches", spooler: "Reading the print queue", bounds: "Reading open windows",
+    wifi: "Reading network connections", radio: "Reading adapters and Bluetooth devices", usb: "Reading USB devices",
+  };
+  const REPAIR_IMPACT = {
+    audio: "Dependent audio services briefly stop.",
+    gpu: "The screen may blank for about a second.",
+    net: "Winsock reset may require a reboot.",
+    shell: "The taskbar and Explorer windows briefly close, and windows left off-screen come back.",
+    spooler: "Every queued print job will be removed.",
+    bounds: "The chosen window is moved back onto a screen.",
+    wifi: "The chosen connection drops for a few seconds. Windows asks for administrator once.",
+    radio: "The chosen device is disabled and enabled again.",
+    usb: "The chosen device is restarted by Plug and Play.",
+  };
+  const REPAIR_RELATED = { audio: ["swap"], gpu: ["bounds"], net: ["wifi"], wifi: ["net"], radio: ["usb", "wifi"], usb: ["radio"], bounds: ["shell"], shell: ["bounds"], spooler: [] };
+  let repairRows = null;
+  let repairBusy = "";
+  const repairResult = {};
+  function repairCount(count, word) { return `${count} ${word}${count === 1 ? "" : "s"}`; }
+  /** The large line in the state zone, and the one under it, from the rows. */
+  function repairNow(id, rows) {
+    const is = (row, word) => String(row.status || "").toLowerCase() === word;
+    if (id === "audio") {
+      const running = rows.filter((row) => is(row, "running")).length;
+      return [!rows.length ? "Not found" : running === rows.length ? "Running" : `${running} of ${rows.length} running`, rows.map((row) => `${row.name}: ${row.status}`).join(" · "), running === rows.length && rows.length ? "ok" : "warn"];
+    }
+    if (id === "gpu") {
+      const adapters = rows.filter((row) => row.detail !== "display endpoint");
+      return [`${repairCount(adapters.length, "adapter")}, ${repairCount(rows.length - adapters.length, "display")}`, adapters.map((row) => row.name).join(" · "), ""];
+    }
+    if (id === "net") return ["Ready", `${repairCount(rows.length, "step")}, run in order. ${REPAIR_IMPACT.net}`, ""];
+    if (id === "shell") {
+      const explorer = rows.find((row) => row.id === "explorer");
+      return [explorer ? `Explorer ${explorer.status}` : "Explorer not found", rows.filter((row) => row.id !== "explorer").map((row) => `${row.name} ${row.detail}`).join(" · "), explorer && is(explorer, "running") ? "ok" : "warn"];
+    }
+    if (id === "spooler") {
+      const service = rows.find((row) => row.id === "service");
+      const jobs = rows.length - (service ? 1 : 0);
+      return [service ? `${service.status} · ${repairCount(jobs, "queued job")}` : "Spooler not found", REPAIR_IMPACT.spooler, service && is(service, "running") ? (jobs ? "warn" : "ok") : "warn"];
+    }
+    if (id === "bounds") return [rows.length ? `${repairCount(rows.length, "window")} off-screen` : "Every window is on-screen", rows.length ? "Pick one to move it back into view." : "Nothing to recover.", rows.length ? "warn" : "ok"];
+    if (id === "wifi") {
+      const adapters = rows.filter((row) => row.id !== "all");
+      const up = adapters.filter((row) => is(row, "up")).length;
+      return [`${up} of ${repairCount(adapters.length, "connection")} up`, "Pick a connection, or every connection, to reset.", up ? "ok" : "warn"];
+    }
+    if (id === "radio") return [repairCount(rows.length, "device"), "Pick one to power-cycle it.", ""];
+    return [repairCount(rows.length, "USB device"), "Pick one to restart it.", ""];
+  }
+  function repairRowHtml(id, row, index) {
+    if (TARGET_REPAIRS.includes(id)) {
+      const busy = repairBusy === row.id;
+      return `<button type="button" class="target-row" data-target-id="${esc(row.id)}"${repairBusy ? " disabled" : ""}><span>${icon(busy ? "progress_activity" : "radio_button_unchecked")}<strong>${esc(row.name)}</strong><small>${esc(row.detail)}</small></span><em>${esc(busy ? "Running" : row.status)}</em></button>`;
+    }
+    const glyph = id === "net" ? "check_circle" : id === "shell" && row.id !== "explorer" ? "database" : id === "spooler" && row.id !== "service" ? "description" : id === "gpu" ? "monitor" : "settings_applications";
+    return `<div class="repair-state-row"><code>${id === "net" ? index + 1 : ""}</code>${icon(glyph)}<span><strong>${esc(row.name)}</strong><small class="mono">${esc(row.detail)}</small></span><em class="state-pill">${esc(row.status)}</em></div>`;
+  }
+  function repairEmpty(id) {
+    return id === "bounds" ? "Every visible window is already on-screen." : id === "wifi" ? "No physical network adapters were found on this machine." : TARGET_REPAIRS.includes(id) ? "No matching active devices were found." : "No matching services or devices were found.";
+  }
   function renderRepair(tool) {
     const row = repairTools.find((item) => `repair-${item[0]}` === active);
     if (!row) return;
-    const [id, , glyph, detail, action] = row;
-    const related = "";
-    host.innerHTML = header(tool, `<div class="repair-intro"><span>${icon(glyph)}</span><div><p>${esc(detail)}</p></div><code>${esc(id==='audio'?'Restart-Service':id==='gpu'?'D3DKMT / keybd_event':id==='net'?'4 ordered steps':id==='shell'?'Explorer + caches + windows':'Spooler + queue')}</code></div><div class="win-status" data-win-status>Inspecting current state…</div><div class="repair-designed" data-repair-state><div class="win-empty">Reading services and devices…</div></div><footer class="repair-action-bar"><span>${id==='gpu'?'The screen may blank for about a second.':id==='net'?'Winsock reset may require a reboot.':id==='shell'?'The taskbar and Explorer windows briefly close, and windows left off-screen come back.':id==='spooler'?'Every queued print job will be removed.':'Dependent audio services briefly stop.'}</span><button class="btn${armed === id ? " danger" : " primary"}" data-repair="${id}">${icon(armed === id ? "warning" : "play_arrow")}${esc(armed === id ? "Click again to confirm" : action)}</button></footer>`,related);
-    loadRepairOverview(id);
+    const [id, , , , action] = row;
+    const targeted = TARGET_REPAIRS.includes(id);
+    repairRows = null;
+    const refresh = `<button type="button" class="${targeted ? "btn" : "tool-foot-btn"}" data-win-refresh>${icon("refresh")}Inspect again</button>`;
+    const related = (REPAIR_RELATED[id] || []).map((other) => {
+      const match = repairTools.find((item) => item[0] === other);
+      return match ? `<button type="button" class="tool-foot-btn" data-related-tool="repair-${other}">${icon(match[2])}${esc(match[1])}</button>` : "";
+    }).join("");
+    const main = targeted ? refresh : `<button class="btn primary" type="button" data-repair="${id}"${repairBusy ? " disabled" : ""}>${icon("play_arrow")}${esc(action)}</button>`;
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state" data-repair-tone><div class="tool-state-text"><small>Now</small><strong class="is-loading" data-repair-now>${esc(REPAIR_READING[id])}</strong><span data-repair-note>${esc(REPAIR_IMPACT[id] || "")}</span></div><div class="tool-state-actions">${main}</div></section>
+      <h3 class="tool-heading">${targeted ? "Targets" : "What it touches"}</h3>
+      <div class="tool-detail"><div class="${targeted ? "target-list" : "repair-designed"}" data-repair-state>${skelRows(REPAIR_PARTS[id] || [])}</div>
+      <div data-repair-result>${repairResult[id] ? `<pre class="tool-result" data-tone="${repairResult[id].ok ? "ok" : "bad"}">${esc(repairResult[id].text)}</pre>` : ""}</div></div>
+    </div>${foot(REPAIR_READING[id], `${targeted ? "" : refresh}${related}`)}</div>`);
+    loadRepair(id);
   }
-  async function loadRepairOverview(id){try{const rows=await invoke('repair_targets',{id});const target=host.querySelector('[data-repair-state]');if(!target)return;target.innerHTML=rows.length?rows.map((row,index)=>`<div class="repair-state-row"><code>${id==='net'?index+1:''}</code>${icon(id==='net'?'check_circle':id==='shell'&&row.id!=='explorer'?'database':id==='spooler'&&row.id!=='service'?'description':id==='gpu'?'monitor':'settings_applications')}<span><strong>${esc(row.name)}</strong><small class="mono">${esc(row.detail)}</small></span><em class="state-pill">${esc(row.status)}</em></div>`).join(''):'<div class="win-empty">No matching services or devices were found.</div>';status(`${rows.length} item${rows.length===1?'':'s'} inspected`,'ok');}catch(error){status(String(error),'bad');}}
+  function drawRepairRows(id) {
+    const list = host?.querySelector("[data-repair-state]");
+    if (!list || !repairRows || active !== `repair-${id}`) return;
+    list.innerHTML = repairRows.length ? repairRows.map((row, index) => repairRowHtml(id, row, index)).join("") : `<div class="win-empty">${repairEmpty(id)}</div>`;
+    const [now, note, tone] = repairNow(id, repairRows);
+    const strong = host.querySelector("[data-repair-now]");
+    if (strong) { strong.textContent = now; strong.classList.remove("is-loading"); }
+    const noteNode = host.querySelector("[data-repair-note]");
+    if (noteNode && note) noteNode.textContent = note;
+    const zone = host.querySelector("[data-repair-tone]");
+    if (zone) zone.dataset.tone = tone;
+  }
+  async function loadRepair(id) {
+    try {
+      const rows = await work(`repair-targets-${id}`, REPAIR_READING[id] || "Reading repair targets", invoke("repair_targets", { id }));
+      if (active !== `repair-${id}`) return;
+      repairRows = Array.isArray(rows) ? rows : [];
+      drawRepairRows(id);
+      status(`${repairCount(repairRows.length, TARGET_REPAIRS.includes(id) ? "target" : "item")} inspected`, "ok");
+    } catch (error) {
+      if (active !== `repair-${id}`) return;
+      const strong = host?.querySelector("[data-repair-now]");
+      if (strong) { strong.textContent = "Could not read"; strong.classList.remove("is-loading"); }
+      const list = host?.querySelector("[data-repair-state]");
+      if (list) list.innerHTML = `<div class="win-empty">${esc(String(error))}</div>`;
+      status(String(error), "bad");
+    }
+  }
+  /** One confirmation for every repair, in WinT's own dialog. Without it the
+   *  repair does not run: a repair that runs unasked is worse than none. */
+  async function confirmRepair(title, message, confirmLabel, glyph, tone = "danger") {
+    if (!window.wintConfirm) { status("Could not ask before running the repair, so nothing was run.", "bad"); return false; }
+    return (await window.wintConfirm({ title, message, confirmLabel, tone, icon: glyph })) === true;
+  }
+  function showRepairResult(id, result) {
+    const text = result.ok ? (result.output || "Completed.") : (result.error || "Repair failed.");
+    repairResult[id] = { ok: result.ok, text };
+    const box = host?.querySelector("[data-repair-result]");
+    if (box && active === `repair-${id}`) box.innerHTML = `<pre class="tool-result" data-tone="${result.ok ? "ok" : "bad"}">${esc(text)}</pre>`;
+    status(text.split(/\r?\n/)[0], result.ok ? "ok" : "bad");
+  }
+  async function runTargetRepair(target) {
+    const id = active.replace("repair-", "");
+    if (repairBusy) return;
+    const row = repairRows?.find((item) => item.id === target);
+    const tool = repairTools.find((item) => item[0] === id);
+    if (!row || !tool) return;
+    if (!await confirmRepair(`${tool[1]}: ${row.name}?`, REPAIR_IMPACT[id] || "", tool[1], tool[2], id === "bounds" ? "accent" : "danger")) return;
+    repairBusy = target;
+    drawRepairRows(id);
+    status(id === "wifi" ? `Resetting ${row.name}` : `${tool[1]}: ${row.name}`);
+    try {
+      const result = await work(`repair-target-${id}`, id === "wifi" ? "Resetting the connection" : `${tool[1]}: ${row.name}`, invoke("repair_target_run", { id, target }));
+      repairBusy = "";
+      if (active !== `repair-${id}`) return;
+      if (result.ok) await loadRepair(id); else drawRepairRows(id);
+      showRepairResult(id, result);
+    } catch (error) {
+      repairBusy = "";
+      drawRepairRows(id);
+      status(String(error), "bad");
+    }
+  }
+  async function runRepair(id) {
+    if (repairBusy) return;
+    const tool = repairTools.find((x) => x[0] === id);
+    if (!tool) return;
+    if (!await confirmRepair(`${tool[4]}?`, REPAIR_IMPACT[id] || "", tool[4], tool[2])) return;
+    repairBusy = id;
+    const button = host?.querySelector(`[data-repair="${id}"]`);
+    if (button) button.disabled = true;
+    status(`${tool[1]}: running`);
+    try {
+      const result = await work(`repair-${id}`, `Running ${tool[1]}`, invoke("repair_run", { id }));
+      repairBusy = "";
+      repairResult[id] = { ok: result.ok, text: result.ok ? (result.output || "Completed.") : (result.error || "Repair failed.") };
+      status(repairResult[id].text.split(/\r?\n/)[0], result.ok ? "ok" : "bad");
+      if (active === `repair-${id}`) renderRepair(catalog.find((x) => x.id === active));
+    } catch (error) {
+      repairBusy = "";
+      if (button?.isConnected) button.disabled = false;
+      status(String(error), "bad");
+    }
+  }
   // Sound, in the new design: one column per side, Output | Input. Each side
   // holds its default device (volume, mute, live level), the devices to pick
   // from and the apps using it. The frame is drawn once and refreshes write
@@ -1308,7 +1493,7 @@
 <h3>Devices</h3><div class="snd-devices" data-snd-devices>${skeleton.repeat(2)}</div>
 <h3>${s.apps}</h3><div class="snd-apps" data-snd-apps><div class="snd-empty skel-text">Reading apps</div></div>
 </section>`;
-    host.innerHTML = header(tool, `<div class="nd snd"><div class="snd-cols">${SND_SIDES.map(column).join("")}</div><footer class="snd-foot"><span class="snd-dot"></span><span class="snd-status" data-win-status>Reading audio devices</span><span class="snd-gap"></span><button type="button" class="snd-btn" data-snd-test>${icon("play_arrow")}Play test sound</button><button type="button" class="snd-btn" data-related-tool="repair-audio">${icon("restart_alt")}Restart audio</button><button type="button" class="snd-btn quiet" data-snd-settings>${icon("open_in_new")}Windows settings</button></footer></div>`);
+    host.innerHTML = header(tool, `<div class="nd snd"><div class="snd-cols">${SND_SIDES.map(column).join("")}</div>${foot("Reading audio devices", `<button type="button" class="tool-foot-btn" data-snd-test>${icon("play_arrow")}Play test sound</button><button type="button" class="tool-foot-btn" data-related-tool="repair-audio">${icon("restart_alt")}Restart audio</button><button type="button" class="tool-foot-btn quiet" data-snd-settings>${icon("open_in_new")}Windows settings</button>`)}</div>`);
     loadAudioDevices();
     loadAudioApps();
     timer = setInterval(sndPoll, 100);
@@ -1478,16 +1663,6 @@
   async function sndShow(executable) {
     try { await work("audio-show", "Bringing the app to the front", invoke("media_focus", { sourceId: executable, launchTarget: null, title: null, artist: null })); }
     catch (error) { status(String(error), "bad"); }
-  }
-  function renderTargetRepair(tool){host.innerHTML=header(tool,`<div class="win-status" data-win-status>Inspecting this machine…</div><div class="target-list" data-target-list><div class="win-empty">Reading available targets…</div></div>`);loadRepairTargets();}
-  async function loadRepairTargets(){const id=active.replace("repair-","");try{const rows=await work(`repair-targets-${id}`,"Reading repair targets",invoke("repair_targets",{id}));host.querySelector("[data-target-list]").innerHTML=rows.length?rows.map((r)=>`<button class="target-row${armed===r.id?' armed':''}" data-target-id="${esc(r.id)}"><span>${icon(armed===r.id?'warning':'radio_button_unchecked')}<strong>${esc(r.name)}</strong><small>${esc(r.detail)}</small></span><em>${esc(armed===r.id?'Click again to confirm':r.status)}</em></button>`).join(''):`<div class="win-empty">${id==='bounds'?'Every visible window is already on-screen.':id==='wifi'?'No physical network adapters were found on this machine.':'No matching active devices were found.'}</div>`;status(`${rows.length} target${rows.length===1?'':'s'} found`,rows.length?'ok':'');}catch(error){status(String(error),'bad');}}
-  async function runTargetRepair(target){const id=active.replace('repair-','');if(armed!==target){armed=target;await loadRepairTargets();return status('Review the selected item, then click it again to confirm.','warn');}const result=await work(`repair-target-${id}`,id==='wifi'?'Resetting the connection':`Running ${id} repair`,invoke('repair_target_run',{id,target}));armed='';if(!result.ok)return status(result.error||'Repair failed.','bad');await loadRepairTargets();status(result.output||'Completed.','ok');}
-  async function runRepair(id) {
-    if (armed !== id) { armed = id; renderRepair(catalog.find((x) => x.id === active)); status("Review the impact, then click the same action again.", "warn"); return; }
-    status("Running repair…");
-    const result = await work(`repair-${id}`, `Running ${repairTools.find((x) => x[0] === id)?.[1] || "repair"}`, invoke("repair_run", { id }));
-    armed = ""; renderRepair(catalog.find((x) => x.id === active));
-    status(result.ok ? (result.output || "Repair completed.") : (result.error || "Repair failed."), result.ok ? "ok" : "bad");
   }
   // ---- Disk Check -------------------------------------------------------
   // chkdsk is a good tool with a terrible readout: one line, rewritten in
