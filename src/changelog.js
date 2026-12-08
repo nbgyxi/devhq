@@ -16,6 +16,14 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.18",
+      title: "Torrent notices stay put",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "A Torrents notice cleared itself after six seconds, so a message read late was gone. Notices now sit in a footer along the bottom and stay until the next one."],
+      ],
+    },
+    {
       version: "0.200.17",
       title: "Startup and tray, and App health, in the tool layout",
       date: "2026-12-08",

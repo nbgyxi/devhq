@@ -410,7 +410,6 @@
           </div>
           <button type="button" class="btn tr-choose" data-tr-browse>${icon("folder_open")}<span>Choose a file…</span></button>
           <span class="tr-count" data-tr-count></span>
-          <span class="tr-note" data-tr-note></span>
           <div class="tr-column-control">
             <button type="button" class="btn" data-tr-columns>${icon("tune")}<span>Columns</span></button>
             <div class="tr-column-picker" data-tr-column-picker hidden></div>
@@ -446,6 +445,7 @@
         <section class="tr-view" data-tr-view="settings" hidden></section>
         <section class="tr-view" data-tr-view="stats" hidden></section>
         <section class="tr-view tr-engineview" data-tr-view="engine" hidden></section>
+        <footer class="tool-foot tr-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" data-tr-note>${esc(st.notice || "Nothing in progress.")}</span><span class="tool-foot-gap"></span></footer>
         <div class="tr-drop-overlay" data-tr-drop-overlay hidden>
           ${icon("download")}<strong>Drop .torrent files anywhere</strong><span>They will start right away</span>
         </div>
@@ -1015,15 +1015,13 @@
       ${diagnostics()}`);
   }
 
-  /** `stay` keeps a line that names what was left undone until the next
-   *  note replaces it — six seconds is too short to read a list of folders. */
+  /** The footer line. A note stays until the next one replaces it - the
+   *  footer is never empty and never clears itself, so nothing said there
+   *  can be missed. An empty note means the work it described is over. */
   function note(text, { stay = false } = {}) {
     st.notice = text;
     const el = st.host?.querySelector("[data-tr-note]");
-    if (el) el.textContent = text;
-    clearTimeout(note.timer);
-    if (!text || stay) return;
-    note.timer = setTimeout(() => { st.notice = ""; const n = st.host?.querySelector("[data-tr-note]"); if (n) n.textContent = ""; }, 6000);
+    if (el) { el.textContent = text || "Nothing in progress."; el.title = text || ""; }
   }
 
   function drawColumns() {

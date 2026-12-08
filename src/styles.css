@@ -5421,7 +5421,7 @@ body.projects-window #status-term-popout{display:none!important}
 @media(max-width:760px){.tr-detail{flex-direction:column}
 .tr-dside{flex:0 1 auto;max-height:50%;border-right:0;border-bottom:1px solid var(--line)}}
 
-.tr-note{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim2);font-size:10.5px}
+.tr-foot{margin-top:auto;border:1px solid var(--line);border-radius:8px}
 @media(max-width:760px){.tr-top-add{width:min(190px,25vw)}.tr-choose span{display:none}.tr-count{display:none}}
 
 .tr-settings{display:flex;flex-direction:column;gap:12px;max-width:620px}
