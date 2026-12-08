@@ -16,6 +16,75 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.5",
+      title: "Connections keeps its new name everywhere",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "A popped-out Connections window and the assistant's tool list still used the old names Network and Ports."],
+      ],
+    },
+    {
+      version: "0.200.4",
+      title: "Disk space handles folders of many small files",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Scanning a folder of thousands of small files no longer freezes Disk space. Results reach the window in batches a few times a second instead of one message per file."],
+        ["fix", "Only folders are shown as still being measured, and at most 300 of them are drawn. Every file had been drawn as a separate tile, and each result searched that whole list."],
+      ],
+    },
+    {
+      version: "0.200.3",
+      title: "Long names in confirmations",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "A long file name without spaces no longer runs out of the confirmation box. It wraps inside it."],
+      ],
+    },
+    {
+      version: "0.200.2",
+      title: "Disk space shows folders while they are measured",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Folders still being measured are in the treemap from the start, as shimmering tiles that grow with the size counted so far. Large folders such as Users and Windows no longer stay missing until they are done."],
+        ["better", "The progress line counts against every entry in the folder from the start, and names the folders still being measured."],
+        ["better", "Each area keeps its colour while the treemap rearranges."],
+      ],
+    },
+    {
+      version: "0.200.1",
+      title: "Delete as administrator",
+      date: "2026-12-08",
+      changes: [
+        ["new", "A delete that Windows refuses for lack of rights, such as files under Program Files, gets a Delete as administrator button. It asks once through the Windows prompt and removes what is left."],
+        ["fix", "A refused delete said Windows would not let WinT read the file. It now says delete, and that it needs administrator rights or that a program has the file open."],
+      ],
+    },
+    {
+      version: "0.200.0",
+      title: "Disk space remembers what it measured",
+      date: "2026-12-08",
+      changes: [
+        ["new", "Measured folders are kept for 24 hours. Opening one again shows it at once, with \"Measured N ago\" in the toolbar. Refresh measures it again."],
+        ["new", "A scan that was interrupted, by opening another folder or closing WinT, resumes where it stopped: only the areas it had not reached are measured."],
+        ["new", "Disk space opens on the drive and folder it showed last time."],
+        ["new", "The mouse back button and Backspace go one folder up. At the top of a drive, back leaves the tool as before."],
+        ["better", "Leaving Disk space no longer asks whether to stop the scan. The scan keeps going, and coming back shows how far it got."],
+        ["fix", "Clicks, right-clicks and the delete buttons work while a scan is running. The treemap was rebuilt on every result, so a tile could be replaced between press and release."],
+        ["fix", "Up goes to the folder above the one shown, not back through the folders opened before."],
+        ["fix", "Reading the list of installed applications no longer freezes WinT and the docked sidebar. On this kind of machine it takes about 15 seconds, and it ran on the thread that draws every window. It now runs in a separate process, and windows that ask at the same time share one reading."],
+      ],
+    },
+    {
+      version: "0.199.0",
+      title: "Delete from Disk space",
+      date: "2026-12-08",
+      changes: [
+        ["new", "Each area in Disk space has a delete button in its corner, shown on hover. It deletes permanently, not to the Recycle Bin, after a confirmation that names the path and the size. Right-click and the Delete key do the same."],
+        ["new", "Deletes run as jobs listed under the treemap, each with a progress bar: files are counted first, then deleted, with files and bytes done out of the total. A job can be stopped; a finished one leaves the list after 8 seconds and its area leaves the treemap."],
+        ["better", "Folders and files Windows needs at the top of a drive (Windows, Program Files, ProgramData, Users, the page and hibernation files and similar) have no delete button."],
+      ],
+    },
+    {
       version: "0.198.1",
       title: "Disk space no longer freezes or crashes, and its status is always right",
       date: "2026-12-08",

@@ -136,7 +136,7 @@
       return { id: "hosts", name: "Hosts file", icon: "edit_note", hint: "point a name at your own machine — it beats every DNS server" };
     }
     if (id === "network") {
-      return { id: "network", name: "Network", icon: "network_check", hint: "watch the packets crossing the wire, live" };
+      return { id: "network", name: "Connections", icon: "network_check", hint: "watch the packets crossing the wire, live" };
     }
     if (id === "path-ping") {
       return { id: "path-ping", name: "Path Ping", icon: "route", hint: "latency and loss, hop by hop" };

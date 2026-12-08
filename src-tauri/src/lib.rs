@@ -2571,6 +2571,15 @@ fn explorer_delete_start(app: AppHandle, token: String, items: Vec<explorer::Del
     });
 }
 
+/// Deletes one item as an administrator, after a normal delete was refused.
+/// The UAC prompt and the wait for it happen on a pool thread.
+#[tauri::command]
+async fn explorer_delete_elevated(path: String) -> Result<(), String> {
+    off_thread(move || explorer::delete_elevated(&path))
+        .await
+        .unwrap_or_else(|| Err("The delete as administrator did not finish.".into()))
+}
+
 #[tauri::command]
 fn explorer_delete_cancel(token: String) {
     if let Ok(held) = explorer_deletes().lock() {
@@ -2803,11 +2812,40 @@ static DISK_SCAN_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+struct DiskSpaceGrowingEvent {
+    token: String,
+    sizes: Vec<DiskSpaceGrowing>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DiskSpaceGrowing {
+    path: String,
+    bytes: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DiskSpaceListedEvent {
+    token: String,
+    entries: Vec<DiskSpaceListed>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DiskSpaceListed {
+    name: String,
+    path: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct DiskSpaceItemEvent {
     scan_id: u64,
     token: String,
-    item: disk_space::SpaceItem,
-    /// Areas that could not be read while measuring this item.
+    /// Entries measured since the last event, batched.
+    items: Vec<disk_space::SpaceItem>,
+    /// Areas that could not be read while measuring these.
     skipped: u64,
     /// Top-level entries measured so far, and how many there are.
     measured: usize,
@@ -2853,24 +2891,63 @@ fn disk_space_scan_status(token: String) -> DiskSpaceScanStatus {
 }
 
 #[tauri::command]
-fn disk_space_scan_start(app: AppHandle, path: String, token: String) -> u64 {
+fn disk_space_scan_start(
+    app: AppHandle,
+    path: String,
+    token: String,
+    known: Option<Vec<String>>,
+) -> u64 {
+    let known: std::collections::HashSet<String> = known
+        .unwrap_or_default()
+        .into_iter()
+        .map(|path| path.to_lowercase())
+        .collect();
     let scan_id = DISK_SCAN_ID.fetch_add(1, Ordering::Relaxed);
     *DISK_SCAN_LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.clone(), true, None));
     std::thread::spawn(move || {
         let item_app = app.clone();
         let item_token = token.clone();
+        let listed_app = app.clone();
+        let listed_token = token.clone();
+        let growing_app = app.clone();
+        let growing_token = token.clone();
         // A panic anywhere in the walk must still end the scan in the window;
         // otherwise it says "Scanning" for ever.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             disk_space::scan_stream(
                 path,
+                known,
+                |entries| {
+                    let _ = listed_app.emit(
+                        "disk-space:listed",
+                        DiskSpaceListedEvent {
+                            token: listed_token,
+                            entries: entries
+                                .into_iter()
+                                .map(|(name, path)| DiskSpaceListed { name, path })
+                                .collect(),
+                        },
+                    );
+                },
+                |sizes| {
+                    let _ = growing_app.emit(
+                        "disk-space:growing",
+                        DiskSpaceGrowingEvent {
+                            token: growing_token.clone(),
+                            sizes: sizes
+                                .into_iter()
+                                .map(|(path, bytes)| DiskSpaceGrowing { path, bytes })
+                                .collect(),
+                        },
+                    );
+                },
                 |progress| {
                     let _ = item_app.emit(
                         "disk-space:item",
                         DiskSpaceItemEvent {
                             scan_id,
                             token: item_token.clone(),
-                            item: progress.item,
+                            items: progress.items,
                             skipped: progress.skipped,
                             measured: progress.measured,
                             total: progress.total,
@@ -2904,6 +2981,43 @@ fn disk_space_scan_start(app: AppHandle, path: String, token: String) -> u64 {
         let _ = app.emit("disk-space:done", payload);
     });
     scan_id
+}
+
+#[tauri::command]
+async fn disk_space_cache_get(app: AppHandle, path: String) -> Option<disk_space::CachedScan> {
+    let dir = app.path().app_data_dir().ok()?;
+    off_thread(move || disk_space::cache_get(&dir, &path)).await.flatten()
+}
+
+#[tauri::command]
+async fn disk_space_cache_put(
+    app: AppHandle,
+    scan: Option<disk_space::CachedScan>,
+    last: Option<disk_space::LastPlace>,
+) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    off_thread(move || disk_space::cache_put(&dir, scan, last))
+        .await
+        .unwrap_or_else(|| Err("The disk space cache could not be saved.".into()))
+}
+
+#[tauri::command]
+async fn disk_space_cache_forget(app: AppHandle, path: String) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    off_thread(move || disk_space::cache_forget(&dir, &path))
+        .await
+        .unwrap_or_else(|| Err("The disk space cache could not be updated.".into()))
+}
+
+#[tauri::command]
+async fn disk_space_last(app: AppHandle) -> Option<disk_space::LastPlace> {
+    let dir = app.path().app_data_dir().ok()?;
+    off_thread(move || disk_space::last_place(&dir)).await.flatten()
+}
+
+#[tauri::command]
+fn disk_space_now() -> u64 {
+    disk_space::now()
 }
 
 #[tauri::command]
@@ -4039,6 +4153,7 @@ pub fn run() {
             explorer_delete,
             explorer_delete_start,
             explorer_delete_cancel,
+            explorer_delete_elevated,
             explorer_materialize,
             explorer_rename,
             explorer_rename_many,
@@ -4055,6 +4170,11 @@ pub fn run() {
             disk_space_scan_start,
             disk_space_scan_cancel,
             disk_space_scan_status,
+            disk_space_cache_get,
+            disk_space_cache_put,
+            disk_space_cache_forget,
+            disk_space_last,
+            disk_space_now,
             analytics_page_view,
             scan_cancel,
             default_root,
@@ -4511,6 +4631,7 @@ pub fn run() {
         explorer_delete,
         explorer_delete_start,
         explorer_delete_cancel,
+        explorer_delete_elevated,
         explorer_materialize,
         explorer_rename,
         explorer_rename_many,
