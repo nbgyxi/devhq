@@ -106,6 +106,8 @@
   let awakeBySchedule = false;
   let awakeSnoozed = false;
   // Sunday-first, the way the backend and `Date.getDay()` both count.
+  // Whether `awakeSchedule` came from the backend, or is still the default.
+  let awakeScheduleKnown = false;
   let awakeSchedule = { enabled: false, days: [1, 2, 3, 4, 5], startMinute: 9 * 60, endMinute: 16 * 60, system: true, display: true, awayMode: false, nudge: true, nudgeSeconds: 120 };
   const AWAKE_DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
   const AWAKE_DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -1057,7 +1059,10 @@
       || JSON.stringify(awakeSchedule) !== JSON.stringify(state.schedule || awakeSchedule);
     awakeBySchedule = !!state.bySchedule;
     awakeSnoozed = !!state.snoozed;
-    if (state.schedule) awakeSchedule = state.schedule;
+    if (state.schedule) {
+      awakeSchedule = state.schedule;
+      awakeScheduleKnown = true;
+    }
     awakeActive = !!state.active;
     awakeStarted = state.startedAt || 0;
     awakeUntil = state.until || 0;
@@ -1126,6 +1131,13 @@
    *  straight through and the answer is what the page then draws. Settings
    *  edits the same one, from the same commands. */
   async function saveAwakeSchedule(patch) {
+    // Until the backend has read the saved schedule it answers with none, and
+    // what this page holds is only its own default. Saving that merged with
+    // one change would write the default days and hours over the user's own.
+    if (!awakeScheduleKnown) {
+      status("The saved schedule is still loading. Try again in a moment.", "bad");
+      return;
+    }
     const schedule = { ...awakeSchedule, ...patch, system: awakeSystem, display: awakeDisplay, awayMode: awakeAway, nudge: awakeNudge, nudgeSeconds: awakeNudgeSeconds };
     awakeSchedule = schedule;
     try {

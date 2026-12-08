@@ -252,8 +252,13 @@ fn reveal(handles: &[isize]) -> usize {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{ITaskbarList, TaskbarList};
     use windows::Win32::UI::WindowsAndMessaging::{IsWindow, ShowWindowAsync, SW_SHOWNA};
+    // Held for the whole function, declared before `taskbar` so it drops
+    // after it: leaving the apartment while the list is still in use, or
+    // before it is released, is undefined. On the main thread (already in an
+    // apartment) this guard did nothing, which hid the bug; `teardown` now
+    // runs this on a fresh thread, where it really enters one.
+    let _apartment = crate::com::Apartment::multi_threaded();
     let taskbar: Option<ITaskbarList> = unsafe {
-        let _apartment = crate::com::Apartment::multi_threaded();
         CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)
             .ok()
             .filter(|list: &ITaskbarList| list.HrInit().is_ok())
@@ -295,6 +300,10 @@ fn reveal_all() -> FocusState {
 /// gone from the enumeration the sidebar works from, so its key has to be read
 /// from the handle Focus mode wrote down.
 fn app_keys(handles: &[isize]) -> Vec<String> {
+    // Reading an AppUserModelID goes through a COM property store. This runs
+    // on pool threads now (`focus_mode_state`), so it enters an apartment of
+    // its own, held for the whole function so every store is released first.
+    let _apartment = crate::com::Apartment::multi_threaded();
     let mut keys: Vec<String> = handles
         .iter()
         .map(|&raw| unsafe { crate::appbar::window_app_key(HWND(raw as *mut c_void)) })

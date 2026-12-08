@@ -92,11 +92,18 @@ pub fn start(app: AppHandle) {
 /// Keep a fault for the windows. False when it repeats one still waiting.
 fn file(fault: Fault) -> bool {
     let mut faults = FAULTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A fault aimed at one page is the same fault whatever words it came
+    // with: a page that stopped answering can be reported by the engine and by
+    // its missing pulse, and is one reload and one dialog. Otherwise it is the
+    // same only if it says the same thing about the same place - every panic
+    // shares a title and a message, and is told apart by its first lines.
+    let head = |detail: &str| detail.lines().take(2).collect::<Vec<_>>().join("\n");
     let repeat = faults.iter().any(|held| {
-        held.title == fault.title
-            && held.message == fault.message
-            && held.target == fault.target
+        held.target == fault.target
+            && held.title == fault.title
             && held.raised.elapsed() < SAME_WITHIN
+            && (fault.target.is_some()
+                || (held.message == fault.message && head(&held.detail) == head(&fault.detail)))
     });
     if repeat {
         return false;

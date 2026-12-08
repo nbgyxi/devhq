@@ -1023,22 +1023,28 @@ fn focus_page_after_activation(window: &tauri::Window) {
     });
 }
 
-/// Exit chores, on a thread of their own, waited for at most `deadline`. The
-/// drawing thread is the one calling, and a chore stuck on another process
-/// must not turn closing WinT into a hang.
-fn shutdown_within(deadline: std::time::Duration, chores: impl FnOnce() + Send + 'static) {
+/// An exit chore, started on a thread of its own. The drawing thread is the
+/// one leaving, and a chore stuck on another process must not turn closing
+/// WinT into a hang. `None` when no thread could be started: then it is
+/// simply not done.
+fn start_chore(chore: impl FnOnce() + Send + 'static) -> Option<std::sync::mpsc::Receiver<()>> {
     let (done, finished) = std::sync::mpsc::channel::<()>();
-    let started = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("wint-shutdown".into())
         .spawn(move || {
-            chores();
+            chore();
             let _ = done.send(());
-        });
-    if started.is_ok() && finished.recv_timeout(deadline).is_err() {
-        health::record(
-            "exit",
-            format!("shutdown chores were still running after {} ms — leaving without them", deadline.as_millis()),
-        );
+        })
+        .ok()
+        .map(|_| finished)
+}
+
+/// Wait for a chore until `deadline`, which every chore of one exit shares.
+fn finish_chore(name: &str, chore: Option<std::sync::mpsc::Receiver<()>>, deadline: std::time::Instant) {
+    let Some(finished) = chore else { return };
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if finished.recv_timeout(left).is_err() {
+        health::record("exit", format!("{name} had not finished shutting down — leaving without it"));
     }
 }
 
@@ -2469,14 +2475,26 @@ fn explorer_watch_now(window: tauri::Window, path: String) -> Result<(), String>
     use notify::{RecommendedWatcher, RecursiveMode, Watcher};
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    static WATCHERS: OnceLock<Mutex<HashMap<String, RecommendedWatcher>>> = OnceLock::new();
+    // label -> (the newest request's number, the watcher it installed)
+    type Watchers = HashMap<String, (u64, Option<RecommendedWatcher>)>;
+    static WATCHERS: OnceLock<Mutex<Watchers>> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     let label = window.label().to_string();
     let watchers = WATCHERS.get_or_init(|| Mutex::new(HashMap::new()));
+    // Requests are not awaited by the page and run on pool threads, so two
+    // quick navigations can finish in either order. Each takes a number, and
+    // only the newest may install its watcher: an older one finishing late
+    // would otherwise leave the window watching the folder it left - holding
+    // a handle open on it, which is enough to stop a USB stick ejecting.
+    let generation = NEXT.fetch_add(1, Ordering::SeqCst);
     // Every Files window shares this map, so it is only held to take a
     // watcher out or put one in. Dropping a watcher waits for its thread, and
     // making one opens the folder; neither happens with the map locked, or one
     // window's slow drive would hold up every other window's navigation.
-    let previous = watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+    let previous = watchers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(label.clone(), (generation, None));
     drop(previous);
     if path.is_empty() || !std::path::Path::new(&path).is_dir() {
         return Ok(());
@@ -2501,11 +2519,20 @@ fn explorer_watch_now(window: tauri::Window, path: String) -> Result<(), String>
     watcher
         .watch(std::path::Path::new(&path), RecursiveMode::NonRecursive)
         .map_err(|error| format!("That folder cannot be watched. {error}"))?;
-    let replaced = watchers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(label, watcher);
-    drop(replaced);
+    let mut held = watchers.lock().unwrap_or_else(|e| e.into_inner());
+    match held.get_mut(&label) {
+        Some((newest, slot)) if *newest == generation => {
+            let replaced = slot.replace(watcher);
+            drop(held);
+            drop(replaced);
+        }
+        // A newer request came in while this one was opening the folder:
+        // this watcher is already out of date.
+        _ => {
+            drop(held);
+            drop(watcher);
+        }
+    }
     Ok(())
 }
 
@@ -4572,18 +4599,19 @@ pub fn run() {
                 // that would neither answer nor close. They run on a thread
                 // of their own and get a few seconds; what has not finished
                 // by then is left behind rather than the user kept waiting.
-                shutdown_within(std::time::Duration::from_secs(3), || {
-                    // The tracker first: it is the user's own data, and the
-                    // two after it wait on other processes, which is where a
-                    // budget runs out. The tracker flushes on a timer while it
-                    // samples; whatever the last flush missed is written here.
-                    time_tracker::shutdown();
-                    term::shutdown();
-                    // A pktmon session outliving the window would go on
-                    // filtering this machine's traffic with nothing left to
-                    // show for it.
-                    network::shutdown();
-                });
+                // Side by side, each on its own thread, so one that is stuck
+                // costs only itself and never the others their turn.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                // The tracker flushes on a timer while it samples; whatever the
+                // last flush missed is written down here.
+                let tracker = start_chore(time_tracker::shutdown);
+                let shells = start_chore(term::shutdown);
+                // A pktmon session outliving the window would go on filtering
+                // this machine's traffic with nothing left to show for it.
+                let capture = start_chore(network::shutdown);
+                for (name, chore) in [("time tracker", tracker), ("terminals", shells), ("packet capture", capture)] {
+                    finish_chore(name, chore, deadline);
+                }
                 // Closing the window is closing the app. The hidden Search and
                 // Clipboard windows would otherwise hold the event loop open,
                 // leaving a process with no way back to a window: the tray icon
@@ -4848,7 +4876,8 @@ pub fn run() {
         // the other exit chores: a stuck engine must not keep WinT alive.
         if matches!(event, tauri::RunEvent::Exit) {
             recovery::disarm();
-            shutdown_within(std::time::Duration::from_secs(2), torrent::shutdown);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            finish_chore("torrent engine", start_chore(torrent::shutdown), deadline);
         }
     });
 }

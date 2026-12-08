@@ -52,6 +52,12 @@ window.wintChangelog = (() => {
         ["fix", "Saved settings, window positions, the time tracker and the clipboard history are written to a temporary file and then moved into place, so a write cut short leaves the previous copy whole. The clipboard history no longer makes the picker wait while it saves."],
         ["better", "WinT reads the time tracker, stall watch, torrent pace and keep-awake schedule in the background at start-up, instead of before the window can draw."],
         ["fix", "Closing the window waits at most half a second to save where it was, instead of on the disk."],
+        ["fix", "Choosing Restart after a hang only closes WinT once the new copy has started. If it cannot start one, WinT stays open and says so."],
+        ["fix", "A stuck page is reloaded when it is the only window open too, and waking the PC from sleep is no longer mistaken for a hang."],
+        ["fix", "The crash dialog no longer opens behind a tool, the Workspace browser or a pop-up picker, and a failure a page has already explained is not reported a second time."],
+        ["fix", "Settings, the time tracker and the tool states are saved in the order they changed, so a slow earlier save can no longer overwrite a newer one."],
+        ["fix", "Keep awake no longer saves its default schedule over yours if you change it in the first moments after start-up."],
+        ["fix", "A tool that finishes opening after you have moved on is closed instead of appearing over the tool you switched to, and Files no longer loses track of a long Recycle Bin move."],
       ],
     },
     {

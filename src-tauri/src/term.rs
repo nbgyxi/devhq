@@ -745,10 +745,18 @@ pub struct Bounded {
     pub timed_out: bool,
 }
 
-/// How long a killed program's pipes are given to drain once it is gone. A
-/// grandchild the kill did not reach can keep them open indefinitely; what was
-/// said before then is kept, the rest is not waited for.
+/// How long a finished program's pipes are given to drain once it is gone. A
+/// grandchild that outlives it can keep them open indefinitely; what was said
+/// before then is kept, the rest is not waited for. Never past the caller's
+/// limit plus [`KILL_MARGIN`], whichever comes first.
 const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What [`output_within`] may take beyond its limit, all told: killing the
+/// tree and collecting the last of the output both come out of this. The
+/// limit is the caller's promise to whoever is waiting - a 1.5 second probe
+/// has to come back in about 1.5 seconds, not in eight because the kill and
+/// the drain each took their own allowance on top.
+const KILL_MARGIN: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// `Command::output`, with a limit.
 ///
@@ -819,12 +827,15 @@ pub fn output_within(
         }
         if std::time::Instant::now() >= deadline {
             timed_out = true;
-            kill_tree(&mut child);
+            // The tree kill gets most of the margin; what is left is for the
+            // pipes. `kill` and `wait` after it are immediate on a process
+            // that has been terminated.
+            kill_tree(&mut child, deadline + KILL_MARGIN * 3 / 5);
             break child.wait()?;
         }
         std::thread::sleep(std::time::Duration::from_millis(25));
     };
-    let grace = std::time::Instant::now() + DRAIN_WAIT;
+    let grace = (std::time::Instant::now() + DRAIN_WAIT).min(deadline + KILL_MARGIN);
     for _ in 0..2 {
         let left = grace.saturating_duration_since(std::time::Instant::now());
         if finished.recv_timeout(left).is_err() {
@@ -846,9 +857,10 @@ pub fn output_within(
 
 /// Kills a program and everything it started. `taskkill /T` walks the tree
 /// from the parent, so it goes first, while the parent is still there to walk
-/// from; it is itself given a few seconds and no more. The direct kill after it
-/// is the fallback for a tree `taskkill` could not take down.
-fn kill_tree(child: &mut std::process::Child) {
+/// from; it is given until `until` and no more, which is the caller's budget,
+/// not an allowance of its own. The direct kill after it is the fallback for a
+/// tree `taskkill` could not take down in time.
+fn kill_tree(child: &mut std::process::Child, until: std::time::Instant) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -863,7 +875,6 @@ fn kill_tree(child: &mut std::process::Child) {
             .stderr(std::process::Stdio::null())
             .creation_flags(0x0800_0000);
         if let Ok(mut taskkill) = taskkill.spawn() {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while std::time::Instant::now() < until {
                 if !matches!(taskkill.try_wait(), Ok(None)) {
                     break;
@@ -874,6 +885,8 @@ fn kill_tree(child: &mut std::process::Child) {
             let _ = taskkill.wait();
         }
     }
+    #[cfg(not(windows))]
+    let _ = until;
     let _ = child.kill();
 }
 

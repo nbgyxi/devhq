@@ -231,16 +231,19 @@ pub async fn codex_send(
             .spawn()
             .map_err(|e| format!("Could not start Codex CLI: {e}"))?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(prompt.as_bytes());
-        }
-
+        // Into the map before the prompt goes in: writing it blocks until the
+        // CLI reads its stdin, and a Stop pressed in that window has to find
+        // this child to kill.
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         running()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(tab.clone(), RunningChild { generation, child });
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(prompt.as_bytes());
+        }
 
         let errors = std::thread::spawn(move || {
             let mut text = String::new();

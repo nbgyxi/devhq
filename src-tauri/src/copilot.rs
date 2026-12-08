@@ -27,9 +27,16 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn running() -> &'static Mutex<std::collections::HashMap<String, Child>> {
-    static RUNNING: OnceLock<Mutex<std::collections::HashMap<String, Child>>> = OnceLock::new();
+fn running() -> &'static Mutex<std::collections::HashMap<String, (u64, Child)>> {
+    static RUNNING: OnceLock<Mutex<std::collections::HashMap<String, (u64, Child)>>> = OnceLock::new();
     RUNNING.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// A number per turn, so a turn that ends can tell its own child from the one
+/// a newer question in the same tab has already put in its place.
+fn next_generation() -> u64 {
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Everywhere a `copilot` might be, best guess first.
@@ -193,13 +200,22 @@ pub async fn copilot_send(
             .spawn()
             .map_err(|e| format!("Could not start GitHub Copilot CLI: {e}"))?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(prompt.as_bytes());
-        }
-
+        // Into the map before the prompt goes in. Writing the prompt blocks
+        // until the CLI reads its stdin, and a Stop pressed in that window has
+        // to find this child to kill. Tagged with this turn's generation, so
+        // the turn that ends only ever reaps its own child - never a
+        // replacement already put under the same tab.
+        let generation = next_generation();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        running().lock().unwrap_or_else(|e| e.into_inner()).insert(tab.clone(), child);
+        running()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tab.clone(), (generation, child));
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(prompt.as_bytes());
+        }
 
         let errors = std::thread::spawn(move || {
             let mut text = String::new();
@@ -228,13 +244,23 @@ pub async fn copilot_send(
             }
         }
 
-        // Taken out on a line of its own so the map is let go before the wait:
-        // held through it, a child that closed its stdout but lingers would
-        // keep every tab's cancel - and so every tab's next question - waiting.
-        let finished = running()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&tab);
+        // Only this turn's own child is reaped. A question asked again in the
+        // same tab cancels this one and puts its replacement under the same
+        // key, and this loop can end after that has happened: removing by tab
+        // alone used to take the new turn's child, wait on it, report its exit
+        // code as this one's, and leave nothing for Stop to kill. Taken out on
+        // a line of its own so the map is let go before the wait.
+        let finished = {
+            let mut running = running().lock().unwrap_or_else(|e| e.into_inner());
+            if running
+                .get(&tab)
+                .is_some_and(|(owner, _)| *owner == generation)
+            {
+                running.remove(&tab).map(|(_, child)| child)
+            } else {
+                None
+            }
+        };
         let code = finished
             .and_then(|mut child| child.wait().ok())
             .and_then(|status| status.code())
@@ -340,7 +366,7 @@ pub async fn copilot_cancel(tab: String) -> Result<(), String> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&tab);
-        if let Some(mut child) = taken {
+        if let Some((_, mut child)) = taken {
             let _ = child.kill();
             let _ = child.wait();
         }

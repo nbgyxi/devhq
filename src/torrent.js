@@ -627,6 +627,17 @@
         drawRemoval();
       }).then((off) => st.unlisten.push(off)).catch(() => {});
       events.listen("explorer-delete:done", (event) => {
+        const late = st.deleteLost?.get(event.payload?.token);
+        if (late !== undefined) {
+          // The watchdog gave up on this one; it has answered after all, so
+          // what really happened replaces the guess in the summary line.
+          st.deleteLost.delete(event.payload.token);
+          const errors = (event.payload?.results || []).map((result) => result.error).filter(Boolean);
+          note(errors.length
+            ? `The delete for ${late} reported back late: ${errors[0]}${errors.length > 1 ? ` (and ${errors.length - 1} more)` : ""}`
+            : `The delete for ${late} reported back late: its files are gone.`);
+          return;
+        }
         const done = st.deleteWaits.get(event.payload?.token);
         if (!done) return;
         st.deleteWaits.delete(event.payload.token);
@@ -3287,6 +3298,7 @@ Click to open in Explorer` : "";
           : p.filesTotal
             ? `${run.name} · ${p.filesDone.toLocaleString()} / ${p.filesTotal.toLocaleString()} files · ${bytes(p.bytesDone)} of ${bytes(p.bytesTotal)}${p.current ? ` · ${p.current}` : ""}`
             : `${run.name} · Windows moves it in one go, so there is no count to show`;
+      if (run.stillMoving) line = `${run.name} · still moving it to the Recycle Bin…`;
       if (run.retry) line += ` · still held open, try ${run.retry + 1} of ${DELETE_WAITS.length + 1}`;
     }
     const others = st.removals.size - 1;
@@ -3369,6 +3381,9 @@ Click to open in Explorer` : "";
     for (let attempt = 0; ; attempt++) {
       const error = await deleteOnce(paths, recycle, run);
       if (!error) return "";
+      // A delete the watchdog gave up on may still be running in Rust; a
+      // retry would start a second one beside it, so there is none.
+      if (error.lost) return error.text;
       if (attempt === DELETE_WAITS.length) return error;
       if (run) { run.retry = attempt + 1; drawRemoval(); }
       await new Promise((done) => setTimeout(done, DELETE_WAITS[attempt]));
@@ -3387,30 +3402,50 @@ Click to open in Explorer` : "";
     if (run) Object.assign(run, { token, progress: null, paths: paths.length });
     // A watchdog, as in Files: the answer is the `done` event, and if Rust
     // never sends it the removal strip would sit at "Deleting" for good.
-    // Progress arrives for every file of a permanent delete, so thirty
-    // seconds of silence means it was lost; a Recycle Bin move is one silent
-    // call per folder, so it is given longer. Past that the wait ends with an
-    // error that says the files may still have gone.
+    //
+    // Only a permanent delete is given up on: Rust reports it every ~120 ms,
+    // so thirty seconds of silence is a lost worker. A Recycle Bin move is
+    // one silent shell call per folder and can honestly take minutes, so it
+    // is never called a failure - past thirty seconds the strip says it is
+    // still moving, and the wait goes on.
+    //
+    // Giving up asks Rust to stop and answers with an error marked `lost`,
+    // which deleteFiles() does not retry - a retry would be a second worker
+    // beside one that may still be running. The token stays in
+    // `st.deleteLost`, so a `done` that turns up late is still heard and said.
     const heard = (st.deleteHeard ||= new Map());
     heard.set(token, Date.now());
-    const limit = recycle ? 180000 : 30000;
+    const SILENT_MS = 30000;
     let watchdog = 0;
+    let lost = false;
     return new Promise((resolve) => {
       st.deleteWaits.set(token, resolve);
       watchdog = setInterval(() => {
-        if (Date.now() - (heard.get(token) || 0) <= limit) return;
+        if (Date.now() - (heard.get(token) || 0) <= SILENT_MS) {
+          if (run?.stillMoving) { run.stillMoving = false; drawRemoval(); }
+          return;
+        }
+        if (recycle) {
+          if (run && !run.stillMoving) { run.stillMoving = true; drawRemoval(); }
+          return;
+        }
+        lost = true;
         st.deleteWaits.delete(token);
-        resolve({ results: [{ error: `No word from the delete for ${limit / 1000} seconds, so WinT stopped waiting. The files may still have gone - check the folder.` }] });
+        (st.deleteLost ||= new Map()).set(token, run?.name || "a removed torrent");
+        invoke("explorer_delete_cancel", { token }).catch(() => {});
+        resolve({ results: [{ error: `No word from the delete for ${SILENT_MS / 1000} seconds, so WinT stopped waiting. The files may still have gone - check the folder.` }] });
       }, 1000);
       invoke("explorer_delete_start", { token, items: paths.map((path) => ({ path, recycle })) })
         .catch((error) => { st.deleteWaits.delete(token); resolve({ results: [{ error: String(error) }] }); });
     }).finally(() => {
       clearInterval(watchdog);
       heard.delete(token);
+      if (run) run.stillMoving = false;
     }).then((outcome) => {
       const errors = (outcome?.results || []).map((result) => result.error).filter(Boolean);
       if (!errors.length) return "";
-      return errors.length === 1 ? errors[0] : `${errors[0]} (and ${errors.length - 1} more)`;
+      const text = errors.length === 1 ? errors[0] : `${errors[0]} (and ${errors.length - 1} more)`;
+      return lost ? { lost: true, text } : text;
     });
   }
 

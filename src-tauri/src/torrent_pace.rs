@@ -220,10 +220,14 @@ fn load(app: &AppHandle) {
 
 /// Replaces the settings and marks them as changed since start. The flag is
 /// set under the lock `load` checks it under, so the two cannot interleave.
-fn replace(pace: Pace) {
+/// Answers the write ticket for this value, taken under the same lock, so the
+/// order the saves land on disk is the order the settings changed in memory -
+/// see `ui_state::write_ordered`.
+fn replace(pace: Pace) -> u64 {
     let mut current = config().lock().unwrap_or_else(|e| e.into_inner());
     TOUCHED.store(true, Ordering::SeqCst);
     *current = pace;
+    crate::ui_state::ticket()
 }
 
 /// Clamps whatever came back from disk or the front end into the range the
@@ -250,16 +254,18 @@ pub fn current() -> Pace {
 
 /// Writes the settings down, on the calling thread: an fsync, so only from a
 /// worker thread - the controller's, or a command's `spawn_blocking`.
-fn save(app: &AppHandle, pace: &Pace) {
-    let _ = crate::ui_state::write(app, KEY, &json!(pace));
+/// `ticket` is the one taken when `pace` became the settings: a save that
+/// reaches the disk after a newer one is dropped rather than put back over it.
+fn save(app: &AppHandle, pace: &Pace, ticket: u64) {
+    let _ = crate::ui_state::write_ordered(app, KEY, &json!(pace), ticket);
 }
 
 /// `save` from an async command: the write and its fsync go to the blocking
 /// pool and are awaited there, so the panel hears back only once the change
 /// is on disk - as before - without a tokio worker sitting in the fsync.
-async fn save_off_thread(app: &AppHandle, pace: Pace) {
+async fn save_off_thread(app: &AppHandle, pace: Pace, ticket: u64) {
     let app = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || save(&app, &pace)).await;
+    let _ = tauri::async_runtime::spawn_blocking(move || save(&app, &pace, ticket)).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +526,7 @@ fn learn(down_bps: u64, held: &mut Option<(u64, Instant)>) -> u64 {
 /// one's provenance: a number the line was seen to reach is evidence, but the
 /// test is still what the panel should credit.
 fn remember_learned(app: &AppHandle, down_bps: u64) {
-    let saved = {
+    let (saved, ticket) = {
         let mut pace = config().lock().unwrap_or_else(|e| e.into_inner());
         if down_bps <= pace.ceiling_down_bps {
             return;
@@ -530,9 +536,9 @@ fn remember_learned(app: &AppHandle, down_bps: u64) {
         if pace.measured_at_ms == 0 {
             pace.ceiling_source = Source::Learned;
         }
-        *pace
+        (*pace, crate::ui_state::ticket())
     };
-    save(app, &saved);
+    save(app, &saved, ticket);
 }
 
 // ---------------------------------------------------------------------------
@@ -563,7 +569,7 @@ pub async fn torrent_pace_set(
     app: AppHandle,
     patch: serde_json::Value,
 ) -> Result<PaceView, String> {
-    let updated = {
+    let (updated, ticket) = {
         let mut pace = current();
         if let Some(v) = patch.get("adaptive").and_then(serde_json::Value::as_bool) {
             pace.adaptive = v;
@@ -587,10 +593,9 @@ pub async fn torrent_pace_set(
             pace.floor_up_bps = v;
         }
         let pace = sane(pace);
-        replace(pace);
-        pace
+        (pace, replace(pace))
     };
-    save_off_thread(&app, updated).await;
+    save_off_thread(&app, updated, ticket).await;
     // The old cap is not left in force while the next tick comes round: a
     // switch that takes two seconds to do anything reads as a switch that did
     // nothing.
@@ -619,16 +624,15 @@ pub async fn torrent_pace_measure(app: AppHandle) -> Result<PaceView, String> {
             .await
             .map_err(|error| error.to_string())??
     };
-    let updated = {
+    let (updated, ticket) = {
         let mut pace = current();
         pace.ceiling_down_bps = result.down_bps;
         pace.ceiling_up_bps = result.up_bps;
         pace.measured_at_ms = result.measured_at_ms;
         let pace = sane(pace);
-        replace(pace);
-        pace
+        (pace, replace(pace))
     };
-    save_off_thread(&app, updated).await;
+    save_off_thread(&app, updated, ticket).await;
     forget_sent();
     Ok(PaceView {
         pace: updated,

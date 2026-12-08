@@ -678,7 +678,7 @@
    *  while it is up. Asked of the DOM rather than of the overlay itself so this
    *  holds for a sync from anywhere, at any point in the window's life. */
   const fullOverlayOpen = () =>
-    !!document.querySelector(".ws-cursor-full:not([hidden])");
+    !!document.querySelector(".ws-cursor-full:not([hidden]), .fault-layer");
 
   /** Puts the webview exactly over the hole, creating it the first time. */
   const syncBrowser = () => {
@@ -697,6 +697,9 @@
       sayError(err);
     });
   };
+  // The crash dialog is a page element too (see fullOverlayOpen).
+  window.addEventListener("wint:fault-open", hideBrowser);
+  window.addEventListener("wint:fault-close", syncBrowser);
 
   // Resizes arrive in bursts - a window edge being dragged is one event per
   // frame - and each one is an IPC call that moves a native webview. One per
@@ -887,33 +890,42 @@
       // window, which must not wait on a write that never answers: past it,
       // the write is left to finish in the backend and this says it did not
       // hear back.
-      let previewSaving = false;
-      const savePreview = async ({ timeoutMs = 0 } = {}) => {
-        if (!panel.previewDirty || !panel.previewPath) return true;
-        if (previewSaving) return false;
+      //
+      // One write at a time, and a second caller joins the one in flight
+      // rather than being told no: closing the window while a Save was
+      // running used to get `false` here and keep the window open, saying
+      // "Kept the workspace open", over a save that then succeeded.
+      let savingNow = null;
+      const writePreview = async () => {
         const pre = panel.preview.querySelector(".ws-preview-code pre");
         const text = pre.textContent;
         const saveButton = panel.preview.querySelector('[data-preview="save"]');
-        previewSaving = true;
         if (saveButton) saveButton.disabled = true;
         try {
-          const write = busy(`Saving ${panel.previewName}`, () => invoke("workspace_write_file", { path: panel.previewPath, contents: text }));
-          const done = await (timeoutMs ? withTimeout(write.then(() => true), timeoutMs, false) : write.then(() => true));
-          if (!done) {
-            sayError(`Saving ${panel.previewName} did not answer in time`);
-            return true;
-          }
+          await busy(`Saving ${panel.previewName}`, () => invoke("workspace_write_file", { path: panel.previewPath, contents: text }));
           panel.previewOriginal = text;
-          setPreviewDirty(false);
+          // Only clean if nothing was typed while the write was out.
+          setPreviewDirty(pre.textContent !== text);
           say(`Saved ${panel.previewName}`);
           return true;
         } catch (err) {
           sayError(err);
           return false;
         } finally {
-          previewSaving = false;
           if (saveButton) saveButton.disabled = false;
         }
+      };
+      const savePreview = async ({ timeoutMs = 0 } = {}) => {
+        if (!savingNow) {
+          if (!panel.previewDirty || !panel.previewPath) return true;
+          savingNow = writePreview().finally(() => { savingNow = null; });
+        }
+        const write = savingNow;
+        if (!timeoutMs) return write;
+        const done = await withTimeout(write.then((ok) => ({ ok })), timeoutMs, null);
+        if (done) return done.ok;
+        sayError(`Saving ${panel.previewName} did not answer in time`);
+        return true;
       };
 
       // Asks before whatever is about to happen throws away an edit: closing
@@ -927,7 +939,20 @@
       // terminal, the agent stream, the status line - until it is answered,
       // and only offered OK and Cancel for three choices. WinT's own dialog
       // keeps the page running and says each choice in words.
-      const settlePreviewEdit = async ({ timeoutMs = 0 } = {}) => {
+      //
+      // One settle at a time, shared: a second caller (the window closing
+      // while the question is already on screen) awaits the same answer
+      // rather than queuing a second dialog. A tighter save timeout from a
+      // later caller still applies, since closing is the one that cannot wait.
+      let settling = null;
+      let settleTimeoutMs = 0;
+      const settleOnce = async () => {
+        // A Save already under way is the person's own answer: wait for it
+        // and only ask if there is still something unsaved afterwards.
+        if (savingNow) {
+          const ok = await savePreview({ timeoutMs: settleTimeoutMs });
+          if (!ok) return false;
+        }
         if (!panel.previewDirty) return true;
         const pre = panel.preview.querySelector(".ws-preview-code pre");
         if (!window.wintConfirm) {
@@ -943,7 +968,7 @@
           cancelLabel: "Keep editing",
           icon: "save",
         });
-        if (answer === true) return savePreview({ timeoutMs });
+        if (answer === true) return savePreview({ timeoutMs: settleTimeoutMs });
         if (answer === "alternate") {
           pre.textContent = panel.previewOriginal;
           setPreviewDirty(false);
@@ -951,6 +976,13 @@
           return true;
         }
         return false;
+      };
+      const settlePreviewEdit = ({ timeoutMs = 0 } = {}) => {
+        if (timeoutMs && (!settleTimeoutMs || timeoutMs < settleTimeoutMs)) settleTimeoutMs = timeoutMs;
+        if (!settling) {
+          settling = settleOnce().finally(() => { settling = null; settleTimeoutMs = 0; });
+        }
+        return settling;
       };
       panel.settlePreviewEdit = settlePreviewEdit;
 

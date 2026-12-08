@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::conpty::{self, ConPty, InputWriter, Process, SendHandle};
+use crate::conpty::{ConPty, InputWriter, OutputReader, Process};
 use crate::history::{self, HistoryLog};
 use crate::scan::{row_text, scan_local_url, scan_port_conflict};
 use crate::shell;
@@ -494,7 +494,7 @@ pub fn open(args: OpenArgs, launch: Launch, sink: Sink) -> Result<TermInfo, Stri
     // own, so none of them ever has to queue for that lock.
     let input = pty.input_writer()?;
     let process = pty.process()?;
-    let output = pty.output();
+    let output = pty.output_reader()?;
     let (jobs, inbox) = channel::<Job>();
     let log = history_key
         .as_deref()
@@ -597,10 +597,10 @@ fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>, input: InputWriter
     });
 }
 
-fn spawn_reader(sink: Sink, session: Arc<Session>, handle: SendHandle) {
+fn spawn_reader(sink: Sink, session: Arc<Session>, output: OutputReader) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
-        while let Some(n) = conpty::read_chunk(handle, &mut buf) {
+        while let Some(n) = output.read(&mut buf) {
             // Where the parser stands after this chunk is what says whether the
             // stream may later be cut here, so the bytes are kept alongside the
             // feed rather than before it.

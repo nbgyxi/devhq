@@ -16,7 +16,7 @@
     const waiter = pending.get(response.requestId);
     if (!waiter) return;
     pending.delete(response.requestId);
-    response.ok ? waiter.resolve(response.value) : waiter.reject(new Error(response.error || "Tool bridge request failed."));
+    response.ok ? waiter.resolve(response.value) : waiter.reject(expected(new Error(response.error || "Tool bridge request failed.")));
   });
   listen("tool:bridge-command", async (event) => {
     const command = event.payload || {};
@@ -35,12 +35,24 @@
     } catch (caught) { ok = false; error = String(caught); }
     await emit("tool:bridge-command-result", { session, commandId: command.commandId, ok, error }).catch(() => {});
   });
+  /** A shell that said no, or did not answer in time, is an outcome a tool
+   *  is expected to meet now and then - not a bug. error-log.js skips errors
+   *  marked this way, so a click handler that let one through does not open
+   *  the fault dialog over something that is already reported as work. */
+  function expected(error) {
+    error.expected = true;
+    return error;
+  }
   function request(action, value = null, timeout = 15000) {
     const requestId = `${session}:${++sequence}`;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(requestId); reject(new Error(`Tool bridge timed out: ${action}`)); }, timeout);
+      const timer = setTimeout(() => { pending.delete(requestId); reject(expected(new Error(`Tool bridge timed out: ${action}`))); }, timeout);
       pending.set(requestId, { resolve(value) { clearTimeout(timer); resolve(value); }, reject(error) { clearTimeout(timer); reject(error); } });
-      emit("tool:bridge-request", { session, requestId, action, value }).catch(reject);
+      emit("tool:bridge-request", { session, requestId, action, value }).catch((error) => {
+        clearTimeout(timer);
+        pending.delete(requestId);
+        reject(expected(error instanceof Error ? error : new Error(String(error))));
+      });
     });
   }
   const ready = responseListening.then(() => request("context")).then((value) => { context = value; return value; });
@@ -181,7 +193,11 @@
     isToolPinned: (toolId) => toolId === id && context?.pinned === true,
     isToolPopped: (toolId) => toolId === id && context?.popped === true,
     async toggleToolPin() { const result = await request("toggle-pin"); if (context) context.pinned = result?.pinned === true; requestRender(); },
-    openTool: (toolId) => request("navigate", toolId), popOutTool: () => request("pop-out"),
+    // Called straight from tools' click handlers, which do not catch. A shell
+    // that refused or timed out is logged here and the promise resolves, so
+    // a missed navigation never surfaces as an unhandled rejection.
+    openTool: (toolId) => request("navigate", toolId).catch((error) => { window.wintErrorLog?.report?.("tool navigate", error); }),
+    popOutTool: () => request("pop-out").catch((error) => { window.wintErrorLog?.report?.("tool pop-out", error); }),
     projects: () => (context?.projects || []).map((project) => ({ ...project })),
   };
   // wintConfirm comes from confirm-dialog.js, loaded before this file.

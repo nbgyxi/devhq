@@ -41,6 +41,9 @@ const RELOAD_WINDOW: Duration = Duration::from_secs(60);
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 static RECOVERED: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
+/// Recovery was armed at start: a normal WinT, not the one-shot administrator
+/// terminal, whose crashes are not WinT's to announce.
+static ARMED_ONCE: AtomicBool = AtomicBool::new(false);
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Whether this run is the one that came back after a crash.
@@ -93,6 +96,7 @@ pub fn start() {
     }
     *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     ARMED.store(true, Ordering::SeqCst);
+    ARMED_ONCE.store(true, Ordering::SeqCst);
     if recovered() {
         crate::health::record("recovered", "started again after a crash");
     }
@@ -129,12 +133,24 @@ pub fn start() {
                 .location()
                 .map(|at| format!("{}:{}", at.file(), at.line()))
                 .unwrap_or_else(|| "unknown".into());
-            crate::faults::write_restart_note(
-                "WinT crashed and was started again",
-                "An internal error stopped the window, so WinT replaced itself with a fresh copy. Anything you had not saved in the old window is gone.",
-                &format!("panic on the main thread: {what}\n    at {at}"),
-            );
-            relaunch("a panic on the main thread");
+            let detail = format!("panic on the main thread: {what}\n    at {at}");
+            // The note says what happened, and only claims a fresh copy when
+            // one was really started: a crash on the way out, or one straight
+            // after recovering, is left down, and the next start the user makes
+            // must not say WinT brought itself back.
+            if relaunch("a panic on the main thread") {
+                crate::faults::write_restart_note(
+                    "WinT crashed and was started again",
+                    "An internal error stopped the window, so WinT replaced itself with a fresh copy. Anything you had not saved in the old window is gone.",
+                    &detail,
+                );
+            } else if ARMED_ONCE.load(Ordering::SeqCst) {
+                crate::faults::write_restart_note(
+                    "WinT crashed",
+                    "An internal error stopped the window, and WinT did not start again by itself.",
+                    &detail,
+                );
+            }
         }
     }));
 }
@@ -159,27 +175,36 @@ fn on_main_thread() -> bool {
 /// start a fresh WinT and end this one at once. Not guarded like a crash is -
 /// the user asked for it - and ended with `TerminateProcess`, because the
 /// orderly way out goes through the very thread that is stuck.
-pub fn restart_after_hang(stuck_secs: u64) {
+///
+/// False when no new WinT could be started: this one is then left running,
+/// because ending it would leave the user with nothing at all.
+pub fn restart_after_hang(stuck_secs: u64) -> bool {
+    // A panic on the way out must not start a second successor.
+    ARMED.store(false, Ordering::SeqCst);
+    if !spawn_successor(&format!("the window was stuck for {stuck_secs} s and the user chose Restart")) {
+        crate::health::record("recovery", "could not start a new WinT — leaving this one running");
+        return false;
+    }
+    // The successor waits for this process to be gone before it reads this.
     crate::faults::write_restart_note(
         "WinT stopped responding and was restarted",
         &format!("The window did not respond for {stuck_secs} seconds, and you chose to restart it. Anything you had not saved in the old window is gone."),
         &format!("main thread stuck for {stuck_secs} s; details are in App health"),
     );
-    // A panic on the way out must not start a second successor.
-    ARMED.store(false, Ordering::SeqCst);
-    spawn_successor(&format!("the window was stuck for {stuck_secs} s and the user chose Restart"));
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), 1);
     }
+    true
 }
 
 /// Start a new WinT that takes over once this one is gone. Only once per run,
 /// and not when this run is itself a recovery that has not stayed up.
-fn relaunch(why: &str) {
+/// Answers whether one was started.
+fn relaunch(why: &str) -> bool {
     if !ARMED.swap(false, Ordering::SeqCst) {
-        return;
+        return false;
     }
     let settled = STARTED
         .lock()
@@ -191,16 +216,17 @@ fn relaunch(why: &str) {
             "recovery",
             format!("{why} again right after recovering — not restarting"),
         );
-        return;
+        return false;
     }
-    spawn_successor(why);
+    spawn_successor(why)
 }
 
 /// Start the WinT that replaces this one. It waits for this process to be
 /// gone before it takes the single-instance lock (see `before_start`).
-fn spawn_successor(why: &str) {
+fn spawn_successor(why: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
-        return;
+        crate::health::record("recovery", format!("{why} — but WinT could not find its own exe"));
+        return false;
     };
     crate::health::record("recovery", format!("{why} — starting WinT again"));
     let mut command = std::process::Command::new(exe);
@@ -213,14 +239,17 @@ fn spawn_successor(why: &str) {
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         command.creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB);
     }
-    if command.spawn().is_err() {
-        // Not allowed to break away from the job: try again inside it.
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe)
-                .arg(format!("{FLAG}={}", std::process::id()))
-                .spawn();
-        }
+    if command.spawn().is_ok() {
+        return true;
     }
+    // Not allowed to break away from the job: try again inside it.
+    std::env::current_exe()
+        .and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg(format!("{FLAG}={}", std::process::id()))
+                .spawn()
+        })
+        .is_ok()
 }
 
 /// A plugin that watches every webview the app creates for its renderer
@@ -252,7 +281,6 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
         let Ok(core) = platform.controller().CoreWebView2() else {
             return;
         };
-        let reloads: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
         let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
             let (Some(sender), Some(args)) = (sender, args) else {
                 return Ok(());
@@ -269,15 +297,16 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
                 } else {
                     "its page stopped responding"
                 };
-                let mut recent = reloads.lock().unwrap_or_else(|e| e.into_inner());
-                recent.retain(|at| at.elapsed() < RELOAD_WINDOW);
-                if recent.len() >= MAX_RELOADS {
-                    crate::health::record(
+                match may_reload(&label) {
+                    Reload::Capped => crate::health::record(
                         "recovery",
                         format!("{label}: {what} again — left alone after {MAX_RELOADS} reloads"),
-                    );
-                } else {
-                    recent.push(Instant::now());
+                    ),
+                    Reload::JustDone => crate::health::record(
+                        "recovery",
+                        format!("{label}: {what} — already reloaded a moment ago"),
+                    ),
+                    Reload::Go => {
                     crate::health::record("recovery", format!("{label}: {what} — reloading it"));
                     let _ = sender.Reload();
                     // Shown by the reloaded page itself once it is back.
@@ -291,6 +320,7 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
                         format!("{label}: {what}"),
                         Some(label.clone()),
                     );
+                    }
                 }
             } else {
                 // GPU, utility and iframe processes: WebView2 brings those back
@@ -307,6 +337,37 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
     });
 }
 
+enum Reload {
+    Go,
+    /// Reloaded moments ago, by the other of the two paths that notice a
+    /// stuck page: it is coming back already.
+    JustDone,
+    /// Reloaded `MAX_RELOADS` times inside `RELOAD_WINDOW`: it is not helping.
+    Capped,
+}
+/// Reloads this close together are the same reload.
+const RELOAD_SPACING: Duration = Duration::from_secs(10);
+
+/// One record of reloads per page, for both ways a stuck page is noticed:
+/// the engine saying its renderer is unresponsive, and the page's own pulse
+/// going quiet. Each used to count on its own, so one freeze could be
+/// reloaded twice and reported twice, and the cap took twice as long to bite.
+fn may_reload(label: &str) -> Reload {
+    use std::collections::HashMap;
+    static RELOADS: Mutex<Option<HashMap<String, Vec<Instant>>>> = Mutex::new(None);
+    let mut guard = RELOADS.lock().unwrap_or_else(|e| e.into_inner());
+    let recent = guard.get_or_insert_with(HashMap::new).entry(label.to_string()).or_default();
+    recent.retain(|at| at.elapsed() < RELOAD_WINDOW);
+    if recent.last().is_some_and(|at| at.elapsed() < RELOAD_SPACING) {
+        return Reload::JustDone;
+    }
+    if recent.len() >= MAX_RELOADS {
+        return Reload::Capped;
+    }
+    recent.push(Instant::now());
+    Reload::Go
+}
+
 /// A page that stopped pulsing (see `health::check_pages`): reload it, and
 /// have it say so once it is back. False when it has been reloaded
 /// `MAX_RELOADS` times inside `RELOAD_WINDOW` already, so reloading is not
@@ -316,20 +377,16 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
 /// what is stuck - and is queued on the drawing thread, which `check_pages`
 /// only runs while it is answering.
 pub fn reload_stuck_page<R: Runtime>(app: &AppHandle<R>, label: &str, page: &str, secs: u64) -> bool {
-    use std::collections::HashMap;
-    static RELOADS: Mutex<Option<HashMap<String, Vec<Instant>>>> = Mutex::new(None);
-    {
-        let mut guard = RELOADS.lock().unwrap_or_else(|e| e.into_inner());
-        let recent = guard.get_or_insert_with(HashMap::new).entry(label.to_string()).or_default();
-        recent.retain(|at| at.elapsed() < RELOAD_WINDOW);
-        if recent.len() >= MAX_RELOADS {
+    match may_reload(label) {
+        Reload::Go => {}
+        Reload::JustDone => return true,
+        Reload::Capped => {
             crate::health::record(
                 "recovery",
                 format!("{label} ({page}): stuck again — left alone after {MAX_RELOADS} reloads"),
             );
             return false;
         }
-        recent.push(Instant::now());
     }
     let Some(webview) = app.get_webview(label) else {
         return true;

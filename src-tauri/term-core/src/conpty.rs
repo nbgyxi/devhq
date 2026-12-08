@@ -99,6 +99,34 @@ impl Drop for InputWriter {
     }
 }
 
+/// The VT end of a session's output pipe, for the reader thread alone.
+///
+/// The reader used to be handed the raw handle `ConPty` owns, and `close`
+/// frees that handle while the reader may still be about to call `ReadFile`
+/// on it - by which time the number can already name something else this
+/// process opened since. With a handle of its own, closing the session ends
+/// the reader the way it should: the console's end of the pipe goes, the read
+/// sees end of file, and this handle is closed by the reader that owns it.
+pub struct OutputReader(HANDLE);
+unsafe impl Send for OutputReader {}
+unsafe impl Sync for OutputReader {}
+
+impl OutputReader {
+    /// Blocking read of the next chunk; `None` at end of file - see
+    /// [`read_chunk`].
+    pub fn read(&self, buf: &mut [u8]) -> Option<usize> {
+        read_chunk(SendHandle(self.0), buf)
+    }
+}
+
+impl Drop for OutputReader {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// The child process, apart from the pseudoconsole it is attached to.
 ///
 /// Asking whether a shell is still alive, or killing it on the way out, needs
@@ -315,6 +343,11 @@ impl ConPty {
     /// A keystroke handle of the writer's own - see [`InputWriter`].
     pub fn input_writer(&self) -> Result<InputWriter, String> {
         duplicate(self.input_write).map(InputWriter)
+    }
+
+    /// A VT stream handle of the reader's own - see [`OutputReader`].
+    pub fn output_reader(&self) -> Result<OutputReader, String> {
+        duplicate(self.output_read).map(OutputReader)
     }
 
     /// A handle on the child that does not need this `ConPty` - see [`Process`].

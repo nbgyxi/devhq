@@ -781,7 +781,11 @@ function firstRunLanguage() {
       // lands.
       overlay.onclick = null;
       for (const control of overlay.querySelectorAll("button,select")) control.disabled = true;
-      button.textContent = "Loading language…";
+      // Only the label changes - the button keeps its icon and its two lines.
+      button.setAttribute("aria-busy", "true");
+      const label = button.querySelector("small") || button.querySelector("strong");
+      if (label) label.textContent = "Loading language…";
+      else button.textContent = "Loading language…";
       state.language = language;
       state.languageChosen = true;
       savePrefs();
@@ -2361,20 +2365,92 @@ function setEmbeddedToolAwake(id, awake) {
  *  (a webview wedged mid-close, a renderer that died during create) held the
  *  lock forever: every later click on a tool was parked behind it and the
  *  tool area simply stopped changing, with nothing on screen to say why.
- *  Each call now races a deadline. Past it the call is treated as failed -
- *  the open path drops into its ordinary "could not open" screen with Try
- *  again - and the lock is released in the caller's finally. Showing gets
- *  longer than the rest because a first show builds a WebView2 from nothing. */
+ *  Each call now races a deadline, and the lock is released in the caller's
+ *  finally. Showing and warming get much longer than the rest because a first
+ *  show builds a WebView2 from nothing, and a slow PC is not a broken one.
+ *
+ *  A deadline only stops the waiting, not the work: Rust goes on building the
+ *  webview, and it can turn up after the shell has given up on it. So the
+ *  error a timed-out call rejects with carries the original call as `late`,
+ *  and the creating paths hand it to `trackLateCreate` below, which decides
+ *  what to do with the webview when it does arrive. */
 const EMBEDDED_TOOL_CALL_MS = 4000;
-const EMBEDDED_TOOL_CREATE_MS = 8000;
+const EMBEDDED_TOOL_CREATE_MS = 15000;
+/** After this long the stand-in stops saying "Opening" and says "Still
+ *  opening", so a slow create is visibly slow rather than silently stuck. */
+const EMBEDDED_TOOL_SLOW_MS = 4000;
 function embeddedToolCall(command, args, ms = EMBEDDED_TOOL_CALL_MS) {
   let timer = 0;
+  const call = invoke(command, args);
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(
-      `Windows did not answer ${command.replace(/^tool_embedded_/, "").replace(/_/g, " ")} for this tool within ${Math.round(ms / 1000)} s.`
-    )), ms);
+    timer = setTimeout(() => {
+      const error = new Error(
+        `Windows did not answer ${command.replace(/^tool_embedded_/, "").replace(/_/g, " ")} for this tool within ${Math.round(ms / 1000)} s.`
+      );
+      error.timedOut = true;
+      error.late = call;
+      reject(error);
+    }, ms);
   });
-  return Promise.race([invoke(command, args), deadline]).finally(() => clearTimeout(timer));
+  return Promise.race([call, deadline]).finally(() => clearTimeout(timer));
+}
+
+/** id -> a create (show or warm) that outlived its deadline and is still
+ *  running in Rust. The value settles once the late webview has been dealt
+ *  with, adopted or destroyed, so a retry can wait for it instead of
+ *  destroying nothing and then building a second webview under a label the
+ *  first one is about to take - which is how a deaf zombie used to be made. */
+const embeddedToolInFlight = new Map();
+
+/** Take the embedded-tool lock, waiting for whoever holds it now. */
+async function withEmbeddedToolLock(work) {
+  while (embeddedToolOpening) await new Promise((resolve) => setTimeout(resolve, 50));
+  embeddedToolOpening = true;
+  try {
+    return await work();
+  } finally {
+    embeddedToolOpening = false;
+    if (embeddedToolResyncPending) {
+      embeddedToolResyncPending = false;
+      syncEmbeddedTool();
+    }
+  }
+}
+
+/** Watch a create that timed out. When it lands, the webview is adopted if
+ *  that tool is still the one on screen and still has the session it was
+ *  built with - mounted, resident, failure cleared, so leaving it hides it and
+ *  the LRU can evict it like any other. Otherwise it is destroyed rather than
+ *  left floating over whatever the user moved on to. A late warm that nobody
+ *  is looking at is simply kept as the warmed tool it was meant to be. */
+function trackLateCreate(id, session, late, kind) {
+  if (!late || embeddedToolInFlight.has(id)) return;
+  const settled = late.then(
+    async () => {
+      const wanted = state.activeView === "isolated-tool" && state.isolatedToolId === id;
+      const sameSession = embeddedToolSessions.get(id) === session;
+      if (sameSession && (wanted || kind === "warm")) {
+        embeddedToolFailedIds.delete(id);
+        embeddedToolAwakeIds.add(id);
+        touchResidentTool(id);
+        if (wanted) {
+          embeddedToolMountedId = id;
+          endWork("isolated-tool-fail");
+          showEmbeddedToolLoading(toolById(id), `Opening ${toolById(id)?.name || id}…`);
+        } else embeddedToolWarmingIds.add(id);
+        return;
+      }
+      await withEmbeddedToolLock(() => embeddedToolCall("tool_embedded_destroy", { id }).catch(() => {}));
+    },
+    // The create failed outright after all: nothing was built, nothing to undo.
+    () => {},
+  ).finally(() => {
+    embeddedToolInFlight.delete(id);
+    // Put the adopted webview over the slot as it is now, not as it was when
+    // the create started; or, if it was thrown away, open the tool afresh.
+    if (state.activeView === "isolated-tool" && state.isolatedToolId === id) syncEmbeddedTool();
+  });
+  embeddedToolInFlight.set(id, settled);
 }
 
 /** Tools whose webview was built before anything asked to see it, and which
@@ -2396,7 +2472,7 @@ const embeddedToolWarmingIds = new Set();
  */
 async function warmEmbeddedTool(id) {
   const tool = id ? toolById(id) : null;
-  if (!tool || embeddedToolOpening) return;
+  if (!tool || embeddedToolOpening || embeddedToolInFlight.has(id)) return;
   // Alive already - on screen, resident or warmed - is nothing to warm.
   if (embeddedToolMountedId === id || embeddedToolResident.includes(id)) return;
   if (state.activeView === "isolated-tool" && state.isolatedToolId === id) return;
@@ -2404,11 +2480,12 @@ async function warmEmbeddedTool(id) {
   // overlap with another create, hide or destroy. This takes the same lock the
   // open path takes, so a click landing mid-warm waits rather than races.
   embeddedToolOpening = true;
+  const warmSession = sessionForTool(id);
   try {
     await embeddedToolCall("tool_embedded_warm", {
       id,
       name: tool.name || id,
-      session: sessionForTool(id),
+      session: warmSession,
       theme: state.theme === "light" ? "light" : "dark",
       pinned: isToolPinned(id),
       // Parked off screen, it still lays out, so it is built at roughly the
@@ -2427,6 +2504,7 @@ async function warmEmbeddedTool(id) {
     // A tool that could not be warmed is not a failure the user needs to hear
     // about: nothing was asked for, and opening it will report for itself.
     console.error(`Could not warm the isolated ${tool.name || id}`, error);
+    if (error?.timedOut) trackLateCreate(id, warmSession, error.late, "warm");
   } finally {
     embeddedToolOpening = false;
     if (embeddedToolResyncPending) {
@@ -2550,8 +2628,19 @@ async function retryEmbeddedTool(id) {
   // Creating and destroying a WebView2 both touch the native window tree and
   // must never overlap, so a retry while one is already in flight is dropped
   // rather than queued - that attempt is the retry.
-  if (!id || embeddedToolOpening) return;
+  if (!id) return;
   const tool = toolById(id);
+  // The last attempt timed out but Rust is still building it. Destroying now
+  // would find nothing and the rebuild would collide with the late one, so
+  // wait for it: if it lands and is adopted, that was the retry.
+  const inFlight = embeddedToolInFlight.get(id);
+  if (inFlight) {
+    showEmbeddedToolLoading(tool, `Still opening ${tool?.name || id}…`);
+    beginWork(EMBEDDED_TOOL_WORK, `Opening ${tool?.name || id}`, "still opening");
+    await inFlight;
+    if (embeddedToolMountedId === id && !embeddedToolFailedIds.has(id)) return;
+  }
+  if (embeddedToolOpening) return;
   showEmbeddedToolLoading(tool, `Opening ${tool?.name || id}…`);
   beginWork(EMBEDDED_TOOL_WORK, `Opening ${tool?.name || id}`);
   await evictEmbeddedTool(id);
@@ -2574,6 +2663,9 @@ function coverEmbeddedTool() {
 function uncoverEmbeddedTool() {
   if (embeddedToolCovers > 0 && --embeddedToolCovers === 0) syncEmbeddedTool();
 }
+// The crash dialog from error-log.js is a modal like any other.
+window.addEventListener("wint:fault-open", coverEmbeddedTool);
+window.addEventListener("wint:fault-close", uncoverEmbeddedTool);
 
 function syncEmbeddedTool() {
   const id = state.isolatedToolId;
@@ -2623,7 +2715,22 @@ function syncEmbeddedTool() {
     // on the floor; asking for a resync makes the lock's holder run it when
     // it lets go.
     if (embeddedToolOpening) { embeddedToolResyncPending = true; return; }
+    // A create for this very tool outlived its deadline and is still running.
+    // Asking again would build a second webview under the same label; the
+    // stand-in stays up and the late one is adopted when it lands.
+    if (embeddedToolInFlight.has(id)) {
+      showEmbeddedToolLoading(tool, `Still opening ${tool?.name || id}…`);
+      return;
+    }
     embeddedToolOpening = true;
+    const showSession = sessionForTool(id);
+    const slow = setTimeout(() => {
+      if (state.isolatedToolId === id && embeddedToolReadyId !== id && embeddedToolMountedId !== id) {
+        const phase = document.querySelector("#isolated-tool-loading [data-loading-phase]");
+        if (phase) phase.textContent = `Still opening ${tool?.name || id}… Windows is slow to build it this time.`;
+        updateWork(EMBEDDED_TOOL_WORK, "still opening");
+      }
+    }, EMBEDDED_TOOL_SLOW_MS);
     try {
       // WebView2 creation and destruction both touch the native window tree.
       // Never overlap them: switching tools used to race a close for the old
@@ -2639,7 +2746,7 @@ function syncEmbeddedTool() {
         id,
         // Carried into the page's URL so its own first paint can name it.
         name: tool?.name || id,
-        session: sessionForTool(id),
+        session: showSession,
         theme: state.theme === "light" ? "light" : "dark",
         pinned: isToolPinned(id),
         x: rect.left,
@@ -2675,11 +2782,13 @@ function syncEmbeddedTool() {
       console.error(`Could not show the isolated ${label}`, error);
       window.wintErrorLog?.report?.(`open ${id}`, error);
       embeddedToolFailedIds.add(id);
+      if (error?.timedOut) trackLateCreate(id, showSession, error.late, "show");
       endWork(EMBEDDED_TOOL_WORK);
       failEmbeddedToolLoading(tool, `${label} could not open. ${String(error)}`);
       beginWork("isolated-tool-fail", `${label} could not open`, String(error));
       setTimeout(() => endWork("isolated-tool-fail"), 8000);
     } finally {
+      clearTimeout(slow);
       embeddedToolOpening = false;
       if (embeddedToolResyncPending) {
         embeddedToolResyncPending = false;

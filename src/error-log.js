@@ -170,7 +170,8 @@
     // which the page was free not to care about. An Error is code that threw
     // inside an async function and nobody caught it - a bug, the same as an
     // uncaught throw, and shown the same way.
-    if (event.reason instanceof Error) showScriptFault("unhandled rejection", event.reason);
+    // A failure the page already told the user about is marked `expected`.
+    if (event.reason instanceof Error && event.reason.expected !== true) showScriptFault("unhandled rejection", event.reason);
   });
 
   // The page's pulse. The native watchdog can only see the thread that draws
@@ -318,11 +319,16 @@
     const status = card.querySelector(".fault-status");
     layer.append(card);
     document.body.append(layer);
+    // Native webviews (an embedded tool, the workspace browser) draw above
+    // every page element, this dialog included. Pages that host one step it
+    // aside on this event and bring it back on `wint:fault-close`.
+    try { window.dispatchEvent(new CustomEvent("wint:fault-open")); } catch {}
 
     const close = () => {
       document.removeEventListener("keydown", onKey, true);
       layer.remove();
       faultOpen = false;
+      try { window.dispatchEvent(new CustomEvent("wint:fault-close")); } catch {}
       try { fault.onClose?.(); } catch {}
       nextFault();
     };
@@ -404,12 +410,17 @@
   // the window the user is in: the focused page first, then any visible tool,
   // and the shell last, so it is never drawn behind a tool's webview.
   const isShell = () => where() === "index";
+  // A fault aimed at no page in particular goes to a full window that can
+  // carry a dialog - never to a drag preview, a picker or the narrow sidebar.
+  const PAGE = (location.pathname.split("/").pop() || "index.html").replace(/\.html$/, "");
+  const takesAnyFault = ["index", "tool", "tool-embedded", "workspace", "terminal"].includes(PAGE);
   const claimPending = async () => {
     const invoke = window.__TAURI__?.core?.invoke;
     if (!invoke) return;
     let pending = [];
     try { pending = await invoke("faults_pending"); } catch { return; }
     for (const fault of pending || []) {
+      if (!fault.targeted && !takesAnyFault) continue;
       const delay = fault.targeted || (document.hasFocus() && !document.hidden) ? 0 : isShell() ? 1500 : 600;
       setTimeout(async () => {
         if (!fault.targeted && !isShell() && document.hidden) return;

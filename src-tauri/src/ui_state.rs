@@ -58,39 +58,75 @@ pub fn read(app: &AppHandle, key: &str) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// Writes one value, on the calling thread. See the module note on why this
-/// goes all the way to the platter - and because it does, an fsync can take a
-/// noticeable while on a busy or spun-down disk: never call this from the
-/// main thread or inline in an async command; go through `off_thread` /
-/// `spawn_blocking`.
+/// Hands out the order writes are meant to land in. Taken when a value is
+/// decided, not when its write happens to get a thread: see `write_ordered`.
+static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A place in the order of writes. Take it at the moment the value is decided -
+/// under the same lock the value was changed under, where there is one - and
+/// hand it to [`write_ordered`] when the write runs.
+pub fn ticket() -> u64 {
+    SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Writes one value, on the calling thread, in the order of this call. See
+/// the module note on why this goes all the way to the platter - and because
+/// it does, an fsync can take a noticeable while on a busy or spun-down disk:
+/// never call this from the main thread or inline in an async command; go
+/// through `off_thread` / `spawn_blocking`.
 pub fn write(app: &AppHandle, key: &str, value: &Value) -> Result<(), String> {
+    write_ordered(app, key, value, ticket())
+}
+
+/// Writes one value unless a later one for the same key has already landed.
+///
+/// Writes run on worker threads, so two saves of one key - a switch flipped
+/// twice in quick succession, a learned ceiling landing while the user changes
+/// the settings - can be in flight at once, and nothing says the threads
+/// finish in the order the values were decided. Whichever rename came last
+/// used to win, and that could be the older value: the app went on showing the
+/// new one and the next start brought the old one back. Now each write carries
+/// its `ticket`, the rename happens under a lock that knows the newest ticket
+/// landed for each key, and an older write is dropped rather than put over a
+/// newer one. The slow part, the fsync, stays outside that lock.
+///
+/// Each write also gets a temporary file of its own: sharing one `.json.tmp`
+/// let the second write truncate the first's file while it was being written.
+/// Every way out of here that does not rename it removes it, so a full disk
+/// leaves no trail of orphans behind.
+pub fn write_ordered(app: &AppHandle, key: &str, value: &Value, ticket: u64) -> Result<(), String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static LANDED: Mutex<Option<HashMap<PathBuf, u64>>> = Mutex::new(None);
+
     let path = path_for(app, key)?;
-    // Each write gets a temporary file of its own. Writes now always run on
-    // worker threads, so two saves of one key - a switch flipped twice in
-    // quick succession, a learned ceiling landing while the user changes the
-    // settings - can be in flight at once; sharing one `.json.tmp` let the
-    // second truncate the first's file while it was being written, and the
-    // rename could then put half a value on disk.
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let temporary = path.with_extension(format!("json.{sequence}.tmp"));
     let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    let temporary = path.with_extension(format!("json.{ticket}.tmp"));
+    let failed = |e: std::io::Error| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("Could not save that setting: {e}")
+    };
     {
-        let mut file = std::fs::File::create(&temporary)
-            .map_err(|e| format!("Could not save that setting: {e}"))?;
-        file.write_all(text.as_bytes())
-            .map_err(|e| format!("Could not save that setting: {e}"))?;
+        let mut file = std::fs::File::create(&temporary).map_err(failed)?;
+        file.write_all(text.as_bytes()).map_err(failed)?;
         // A rename alone is not enough: the directory entry can land while the
         // contents are still in a cache the machine loses on the way down.
-        file.sync_all()
-            .map_err(|e| format!("Could not save that setting: {e}"))?;
+        file.sync_all().map_err(failed)?;
+    }
+    let mut landed = LANDED.lock().unwrap_or_else(|e| e.into_inner());
+    let newest = landed
+        .get_or_insert_with(HashMap::new)
+        .entry(path.clone())
+        .or_insert(0);
+    if ticket < *newest {
+        // A later value is already on disk; this one is history.
+        let _ = std::fs::remove_file(&temporary);
+        return Ok(());
     }
     // Rename over the old file, so a WinT killed mid-write leaves the previous
     // value intact rather than half of the new one.
-    std::fs::rename(&temporary, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        format!("Could not save that setting: {e}")
-    })?;
+    std::fs::rename(&temporary, &path).map_err(failed)?;
+    *newest = ticket;
     Ok(())
 }
 

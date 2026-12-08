@@ -72,7 +72,18 @@ pub struct KeepAwakeResult {
     /// you alone until this window is over rather than starting again a moment
     /// later, which is the one thing that would make it unusable.
     pub snoozed: bool,
+    /// The hours as the worker holds them. Never sent as-is: see
+    /// `schedule_view`.
+    #[serde(skip)]
     pub schedule: KeepAwakeSchedule,
+    /// What the pages are told the schedule is: `null` until the worker has
+    /// read the saved hours. Until then `schedule` holds only the defaults, and
+    /// a page that merged a change into those and saved it - Settings does
+    /// exactly that - would have replaced the user's days and hours with
+    /// Monday to Friday, nine to four. `null` is what both pages already treat
+    /// as "not known yet": Settings keeps its switch disabled until it is not.
+    #[serde(rename = "schedule")]
+    pub schedule_view: Option<KeepAwakeSchedule>,
     pub log: Vec<KeepAwakeEvent>,
 }
 
@@ -301,8 +312,18 @@ fn keep_awake_worker() -> &'static std::sync::mpsc::Sender<KeepAwakeMsg> {
                 // The saved hours, read here rather than wherever the state was
                 // first touched - see `keep_awake_state`. Requests queue in the
                 // channel meanwhile, so none can be overwritten by the read.
-                if let Some(saved) = keep_awake_schedule_read() {
-                    keep_awake_lock().schedule = saved;
+                //
+                // A schedule-set can only be handled after this, so the file
+                // is never written from defaults the read had not yet
+                // replaced. A missing or unreadable file leaves the defaults,
+                // and they are then the truth and are shown.
+                let saved = keep_awake_schedule_read();
+                {
+                    let mut state = keep_awake_lock();
+                    if let Some(saved) = saved {
+                        state.schedule = saved;
+                    }
+                    KEEP_AWAKE_LOADED.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 keep_awake_tick();
                 loop {
@@ -385,7 +406,7 @@ fn keep_awake_engage(wish: &KeepAwakeWish) -> Result<KeepAwakeResult, String> {
         };
         keep_awake_log(&mut state, "muted", &title, detail);
     }
-    Ok(state.clone())
+    Ok(keep_awake_published(&state))
 }
 
 fn keep_awake_store_schedule(schedule: KeepAwakeSchedule) -> Result<KeepAwakeResult, String> {
@@ -555,7 +576,20 @@ fn keep_awake_schedule_tick() {
 }
 
 fn keep_awake_snapshot() -> KeepAwakeResult {
-    keep_awake_lock().clone()
+    keep_awake_published(&keep_awake_lock())
+}
+
+/// Set by the worker once it has read the saved hours; see `schedule_view`.
+static KEEP_AWAKE_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The state as the pages are given it, with the schedule shown only once it
+/// is known.
+fn keep_awake_published(state: &KeepAwakeResult) -> KeepAwakeResult {
+    let mut published = state.clone();
+    published.schedule_view = KEEP_AWAKE_LOADED
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .then(|| state.schedule.clone());
+    published
 }
 
 /// The worker's answer to one request, or an error the tool can show once
@@ -628,7 +662,7 @@ pub fn keep_awake_schedule_set(schedule: KeepAwakeSchedule) -> Result<KeepAwakeR
 /// Safe on the main thread, where the command runs: starting the worker only
 /// spawns it, and the snapshot takes a lock that is only ever held for
 /// in-memory work - never across a disk write, a read or a wait. Until the
-/// worker has read the saved hours this shows the default schedule.
+/// worker has read the saved hours the schedule reads as `null`.
 pub fn keep_awake_status() -> KeepAwakeResult {
     keep_awake_worker();
     keep_awake_snapshot()

@@ -183,7 +183,16 @@ fn write(pending: Option<Pending>) {
         && std::fs::rename(&temporary, &path).is_ok()
     {
         *last = pending.sequence;
+        return;
     }
+    // Not written - a full disk, or antivirus holding the file at the moment
+    // of the rename. `save` has already called the history clean, and left so
+    // the next flush would skip it and shutdown would not write it at all, so
+    // it is put back to dirty: the next tick past `FLUSH_MS`, or shutdown,
+    // tries again with whatever is newest by then.
+    let _ = std::fs::remove_file(&temporary);
+    drop(last);
+    lock().dirty = true;
 }
 
 /// `Saved`, borrowing the sessions rather than cloning fifty thousand of them
@@ -377,6 +386,17 @@ pub fn shutdown() {
         }
     };
     write(pending);
+    // One more try if that did not land: on the way out there is no later
+    // flush to leave it to.
+    let retry = {
+        let mut st = lock();
+        if st.dirty {
+            save(&mut st)
+        } else {
+            None
+        }
+    };
+    write(retry);
 }
 
 #[tauri::command]

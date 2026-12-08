@@ -86,11 +86,15 @@ pub(crate) fn stamp() -> String {
 /// records is handed to a writer thread and it moves on. Every other thread
 /// writes its own line straight away, because the lines about a stall are
 /// written while the user may be seconds from killing WinT, and a line still
-/// in a queue when that happens is a line lost. A panic on the drawing thread
-/// is written straight away for the same reason: the process is ending.
+/// in a queue when that happens is a line lost. A panic, a restart or the exit
+/// on the drawing thread is written straight away for the same reason.
 pub fn record(kind: &str, text: impl AsRef<str>) {
     let mut line = format!("{} {:<9} {}\n", stamp(), kind, text.as_ref());
-    if kind != "PANIC" && on_main_thread() {
+    // Lines that come right before the process ends - a panic, a restart, the
+    // way out - are written straight away even here: queued, they would
+    // still be in the queue when the process is gone.
+    let last_words = matches!(kind, "PANIC" | "recovery" | "exit" | "hang");
+    if !last_words && on_main_thread() {
         if let Some(writer) = writer() {
             match writer.send(line) {
                 Ok(()) => return,
@@ -648,8 +652,20 @@ pub fn watch(app: tauri::AppHandle) {
             // four-second stall from a deadlock the user had to kill.
             let mut stuck_since: Option<Instant> = None;
             let mut last_report: Option<Instant> = None;
+            // When this thread last looked. It looks every 20 ms while it
+            // waits and every second between waits, so a gap of several
+            // seconds is the PC that slept, not the window: whatever stall was
+            // being timed is over, and timing it on would ask to restart a WinT
+            // that is perfectly fine the moment the PC wakes up.
+            let mut tick = Instant::now();
+            const SLEPT: Duration = Duration::from_secs(3);
             loop {
                 std::thread::sleep(Duration::from_secs(1));
+                if tick.elapsed() >= SLEPT && stuck_since.is_some() {
+                    stuck_since = Some(Instant::now());
+                    last_report = None;
+                }
+                tick = Instant::now();
                 let asked = Instant::now();
                 let answered = std::sync::Arc::new(AtomicBool::new(false));
                 let flag = answered.clone();
@@ -663,19 +679,20 @@ pub fn watch(app: tauri::AppHandle) {
                 // freeze most worth having a line for.
                 let deadline = asked + Duration::from_secs(10);
                 let mut drag_cancelled = false;
-                let mut tick = Instant::now();
                 loop {
+                    // Before the deadline test: a sleep overshoots the
+                    // deadline too, and must not be counted as a stall.
+                    if tick.elapsed() >= SLEPT {
+                        if stuck_since.is_some() {
+                            stuck_since = Some(Instant::now());
+                        }
+                        tick = Instant::now();
+                        break;
+                    }
+                    tick = Instant::now();
                     if answered.load(Ordering::SeqCst) || Instant::now() >= deadline {
                         break;
                     }
-                    // A gap far longer than this loop's own 20 ms sleep is the
-                    // PC that slept, not the window: start the stall's clock
-                    // again, or waking up would ask to restart a WinT that is
-                    // perfectly fine.
-                    if tick.elapsed() >= Duration::from_secs(2) && stuck_since.is_some() {
-                        stuck_since = Some(Instant::now());
-                    }
-                    tick = Instant::now();
                     // Long enough that only the user can say whether to wait.
                     if let Some(since) = stuck_since {
                         if since.elapsed() >= ASK_AFTER {
@@ -844,7 +861,14 @@ fn ask_to_restart(what: String, since: Instant, about_window: bool) {
             }
             if answer == IDYES {
                 record("hang", "the user chose Restart");
-                crate::recovery::restart_after_hang(since.elapsed().as_secs());
+                if !crate::recovery::restart_after_hang(since.elapsed().as_secs()) {
+                    crate::faults::raise(
+                        "WinT could not restart itself",
+                        "A new WinT could not be started, so this one was left running. If it stays stuck, close it from the taskbar or Task Manager and open it again.",
+                        "",
+                        None,
+                    );
+                }
             } else {
                 record("hang", "the user chose to keep waiting");
                 *ASK_NOT_BEFORE.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -863,11 +887,13 @@ fn dismiss_ask() {
     if !ASKING.load(Ordering::SeqCst) || !ASK_ABOUT_WINDOW.load(Ordering::SeqCst) {
         return;
     }
-    ASK_DISMISSED.store(true, Ordering::SeqCst);
+    // Only once the box is really there: marked any earlier, a box that
+    // appeared a moment later would take the user's Yes as moot.
     unsafe {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, IDNO, WM_COMMAND};
         if let Ok(hwnd) = FindWindowW(windows::core::w!("#32770"), ASK_CAPTION) {
+            ASK_DISMISSED.store(true, Ordering::SeqCst);
             let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0));
         }
     }
@@ -965,6 +991,8 @@ fn check_pages(app: &tauri::AppHandle) {
         if gap.map_or(true, |gap| gap >= PAGE_STUCK) {
             for page in pages.values_mut() {
                 page.at = Instant::now();
+                page.stuck_since = None;
+                page.reported = None;
             }
             return;
         }
@@ -1005,7 +1033,10 @@ fn check_pages(app: &tauri::AppHandle) {
         }
         // Every visible page at once is the episode this was written for: not
         // one page's script, but something all of them go through.
-        if stuck == 0 || stuck < visible {
+        // At least two: with only one page on screen - the usual case, the
+        // main window and nothing else - "all of them" is just that page, and
+        // a page's own script is what reloading is for.
+        if stuck == 0 || stuck < visible || visible < 2 {
             visible = 0;
         }
         // A page about to be reloaded starts its clock again: it gets a fresh

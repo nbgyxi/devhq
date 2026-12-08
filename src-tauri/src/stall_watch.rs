@@ -208,8 +208,17 @@ fn write(pending: Option<Pending>) {
         && std::fs::rename(&temporary, &path).is_ok()
     {
         *last = pending.sequence;
+        return;
     }
+    // Not written - a full disk, or antivirus holding the file at the moment
+    // of the rename. Rather than lose the stalls until the next one happens to
+    // be recorded, the context thread tries again on its next second.
+    let _ = std::fs::remove_file(&temporary);
+    UNSAVED.store(true, Ordering::SeqCst);
 }
+
+/// A save that did not reach the disk; see `write`.
+static UNSAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Called once at startup: remembers the app for events and resumes a watch
 /// that was left on.
@@ -399,6 +408,10 @@ fn context(generation: u64) {
             (finished, pending)
         };
         write(pending);
+        if UNSAVED.swap(false, Ordering::SeqCst) {
+            let pending = save(&lock());
+            write(pending);
+        }
         for (app, stall) in finished {
             if let Some(app) = app {
                 let _ = app.emit("stall-watch:stall", &stall);

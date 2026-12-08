@@ -1080,25 +1080,45 @@ async function runDelete(targets, recycle) {
   // died, the listener was not attached yet - the promise below never
   // settled: the strip said "Deleting" forever, the status bar kept its
   // spinner and every later delete queued behind a run that would not end.
-  // Rust reports progress for every item and every file inside a permanent
-  // delete, so half a minute with no word at all is not a slow delete but a
-  // lost one. It is treated as stopped, and said so. The one exception is a
-  // move to the Recycle Bin: Windows takes a folder whole and says nothing
-  // until it is done, so silence there is normal for a while longer.
+  //
+  // Only a permanent delete is ever given up on. Rust reports it every
+  // ~120 ms, through the counting and through every file, so thirty seconds
+  // with no word at all is a lost worker, not a slow one. A move to the
+  // Recycle Bin is different: Windows takes each item whole in one silent
+  // call, and a node_modules on a slow disk can take minutes. Silence there
+  // is never called a failure - past thirty seconds the strip says it is
+  // still moving the item, and the wait goes on.
+  //
+  // Giving up sets `stopping`, so the queue behind it is not started as a
+  // second worker beside one that may still be running, and asks Rust to
+  // stop. The token is remembered in `lostDeletes`: if its `done` does turn
+  // up after all, deleteDone() writes the real results over the guesses.
+  const SILENT_MS = 30000;
+  let stillSaid = "";
   const tick = setInterval(() => {
     paintOp();
+    if (!run.resolve) return;
     const silentFor = Date.now() - (run.heardAt || 0);
-    const limit = run.items[run.index]?.recycle ? 180000 : 30000;
-    if (run.resolve && silentFor > limit) {
-      const lost = run.resolve;
-      run.resolve = null;
-      const batch = run.items.slice(run.batchStart, run.sent);
-      run.lostTrack = Math.round(limit / 1000);
-      lost({
-        results: batch.map(() => ({ error: `No word from the delete for ${run.lostTrack} seconds, so WinT stopped waiting. It may still have finished - check the folder.` })),
-        stopped: true,
-      });
+    if (silentFor <= SILENT_MS) return;
+    const item = run.items[run.index];
+    if (item?.recycle) {
+      if (stillSaid !== item.path) {
+        stillSaid = item.path;
+        window.wintWork?.updateWork(key, `Still moving ${item.name} to the Recycle Bin…`);
+      }
+      return;
     }
+    const lost = run.resolve;
+    run.resolve = null;
+    run.stopping = true;
+    run.lostTrack = Math.round(SILENT_MS / 1000);
+    lostDeletes.set(run.token, { run, batchStart: run.batchStart });
+    invoke("explorer_delete_cancel", { token: run.token }).catch(() => {});
+    const batch = run.items.slice(run.batchStart, run.sent);
+    lost({
+      results: batch.map(() => ({ error: `No word from the delete for ${run.lostTrack} seconds, so WinT stopped waiting. It may still have finished - check the folder.` })),
+      stopped: true,
+    });
   }, 1000);
   try {
     while (run.sent < run.items.length && !run.stopping) {
@@ -1160,7 +1180,30 @@ function deleteProgress(payload) {
   paintOp();
 }
 
+/** Batches the watchdog gave up on, by token, in case their `done` arrives
+ *  after all. */
+const lostDeletes = new Map();
+
 function deleteDone(payload) {
+  const lost = lostDeletes.get(payload?.token);
+  if (lost) {
+    // Late, but the truth: what actually became of each item replaces the
+    // "no word" guess the watchdog wrote.
+    lostDeletes.delete(payload.token);
+    const { run, batchStart } = lost;
+    (payload.results || []).forEach((result, offset) => {
+      const item = run.items[batchStart + offset];
+      if (!item) return;
+      item.done = true;
+      item.error = result.error || "";
+      if (!item.error) forgetDeleted(item.path);
+    });
+    announce(run.items.map((item) => parentOf(item.path)));
+    note("The delete WinT had lost track of has reported back");
+    if (fx.op === run) paintOp();
+    dirty();
+    return;
+  }
   const run = fx.op;
   if (!run?.resolve || payload?.token !== run.token) return;
   run.resolve(payload);
@@ -1230,7 +1273,10 @@ function opStatus() {
     let line;
     let share = 0;
     if (item.recycle) {
-      line = `${of}Moving <b>${esc(item.name)}</b> to the Recycle Bin${elapsed}`;
+      // Windows says nothing while it moves an item whole; past half a
+      // minute the line says the wait is expected rather than stuck.
+      const quiet = run.resolve && Date.now() - (run.heardAt || 0) > 30000;
+      line = `${of}${quiet ? "Still moving" : "Moving"} <b>${esc(item.name)}</b> to the Recycle Bin${quiet ? "…" : ""}${elapsed}`;
     } else if (!p || p.phase === "counting") {
       line = `${of}Counting files in <b>${esc(item.name)}</b>${p?.filesTotal ? ` · ${many(p.filesTotal)} so far` : ""}`;
     } else {
