@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.11",
+      title: "Git asks in WinT's own dialog",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "The Git header said Version history, and Versions in simple words. It now says Git, like everywhere else in WinT."],
+        ["fix", "Throwing away changes, restoring an earlier version, deleting a branch and keeping one side of a conflict asked in the browser's own box. They now ask in WinT's confirmation."],
+        ["better", "While Git works, the notice says what it is doing - Pushing to the remote, Deleting branch main - instead of Working."],
+        ["better", "The project list no longer repeats the tool's name in a heading of its own."],
+      ],
+    },
+    {
       version: "0.200.10",
       title: "Event log reads as you filter",
       date: "2026-12-08",
