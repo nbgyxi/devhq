@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.12",
+      title: "GitHub shows what it is reading",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Merging, cancelling a run, protecting a branch and unsubscribing asked in the browser's own box. They now ask in WinT's confirmation, which says what will happen."],
+        ["better", "While a tab loads, the repositories or organisation being read show as placeholder rows by name, instead of a spinner and Loading."],
+        ["better", "An item's details show its title, checks and reviewers as placeholder rows while they are read."],
+        ["better", "A footer along the bottom says what GitHub is doing - Reading Workflow runs, Merging the pull request - or the last result or error."],
+      ],
+    },
+    {
       version: "0.200.11",
       title: "Git asks in WinT's own dialog",
       date: "2026-12-08",
