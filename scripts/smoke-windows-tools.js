@@ -49,12 +49,16 @@ assert(!appSource.includes('const previousId = state.activeView === "isolated-to
 const bridgeSource = fs.readFileSync("src/tool-bridge.js", "utf8");
 assert(bridgeSource.includes('event.key === ">"'), "Isolated tools must forward the > search shortcut");
 assert(bridgeSource.includes('target.matches("input,textarea,select")'), "The > shortcut must not intercept text-entry controls");
+// The legacy Help draft that used to sit above it in a comment is gone; if
+// one ever comes back it must close before the Event log renderer.
 const legacyHelpComment = windowsToolsSource.indexOf("/*\n  function renderHelp");
 const eventRenderer = windowsToolsSource.indexOf("function renderEvents");
-assert(legacyHelpComment >= 0 && windowsToolsSource.indexOf("*/", legacyHelpComment) < eventRenderer, "Event Log Streamer renderer must not be commented out with legacy Help");
+assert(eventRenderer >= 0, "Event log must have a renderer");
+assert(legacyHelpComment < 0 || windowsToolsSource.indexOf("*/", legacyHelpComment) < eventRenderer, "Event Log Streamer renderer must not be commented out with legacy Help");
 assert(windowsToolsSource.includes("const searchableCommands=rows([['<project>'"), "Help must show exact searchable commands");
 assert(windowsToolsSource.includes("['Run <project>'"), "Help must document the Run command explicitly");
-assert(windowsToolsSource.includes('data-related-tool="repair-swap"'), "Audio Subsystem Bouncer must link to Sound Device Switcher");
+// Repairs draw their related links from REPAIR_RELATED.
+assert(/REPAIR_RELATED = \{ audio: \["swap"\]/.test(windowsToolsSource) && windowsToolsSource.includes('data-related-tool="repair-${other}"'), "Audio Subsystem Bouncer must link to Sound Device Switcher");
 assert(windowsToolsSource.includes('data-related-tool="repair-audio"'), "Sound Device Switcher must link to Audio Subsystem Bouncer");
 assert(!windowsToolsSource.includes('<div><h3>${esc(name)}</h3>'), "Repair tools must not repeat their title in the body");
 // Anchored to the start of a line so this reads the base rule and not one of
