@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.13",
+      title: "Docked sidebar opens on its state",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Docked sidebar opens on whether the sidebar is docked, on which side and how wide, in large type, with Dock and Undock beside it."],
+        ["better", "The paragraphs are gone. The warning about hiding the taskbar completely is on that option, when you point at it."],
+        ["better", "Tool shortcuts that are still being read show as placeholder rows by name."],
+        ["fix", "Errors from the sidebar page showed in a box that was redrawn away. A footer now keeps the last thing it did."],
+      ],
+    },
+    {
       version: "0.200.12",
       title: "GitHub shows what it is reading",
       date: "2026-12-08",

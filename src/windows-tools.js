@@ -340,9 +340,12 @@
   // where a docked bar ends up and how wide it is allowed to be.
   let dock = { docked: false, edge: "left", width: 200, taskbarAutoHidden: false };
   let dockKnown = false;
+  // dockKnown means asked; this means answered, so the state zone can say
+  // it is still reading instead of guessing "Not docked".
+  let dockRead = false;
   // The rail can be flipped, resized or undocked from itself; follow it.
   window.__TAURI__?.event?.listen("sidebar:state", (event) => {
-    dock = event.payload; dockKnown = true;
+    dock = event.payload; dockKnown = true; dockRead = true;
     if (active === "sidebar" && !host?.querySelector("[data-dock-width]:active")) renderSidebar(catalog.find((x) => x.id === "sidebar"));
   });
   function renderSidebar(tool) {
@@ -351,36 +354,37 @@
     // then correct it from the backend.
     if (!dockKnown) refreshDock();
     if (!barKnown) loadBar();
-    const scrollTop = host.querySelector(".win-tool-body")?.scrollTop || 0;
+    const scrollTop = host.querySelector(".tool-main")?.scrollTop || 0;
     const edges = [["left", "Left edge"], ["right", "Right edge"]];
-    host.innerHTML = header(tool, `<div class="dock-page">
+    const taskbar = dock.taskbarWindowsHidden ? "hidden completely" : dock.taskbarAutoHidden ? "auto-hidden" : "left as you had it";
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state" data-tone="${dock.docked ? "ok" : ""}"><div class="tool-state-text"><small>Now</small><strong${dockRead ? "" : ' class="is-loading"'}>${!dockRead ? "Reading the sidebar state" : dock.docked ? `Docked · ${dock.edge === "right" ? "right" : "left"} edge · ${esc(dock.width)} dip` : "Not docked"}</strong><span>${dock.docked ? `The taskbar is ${taskbar}. Maximized windows stop at the sidebar.` : "The desktop work area is untouched."}</span></div><div class="tool-state-actions"><button class="btn${dock.docked ? "" : " primary"}" data-dock-toggle>${icon(dock.docked ? "close" : "dock_to_right")}${dock.docked ? "Undock" : "Dock the sidebar"}</button></div></section>
+      <div class="dock-page">
       <section class="dock-card">
-        <div class="dock-card-head"><h3>Docking</h3><div class="win-status" data-win-status data-tone="${dock.docked ? "ok" : ""}">${dock.docked ? `Docked to the ${esc(dock.edge)} edge. The taskbar is ${dock.taskbarWindowsHidden ? "hidden completely" : dock.taskbarAutoHidden ? "auto-hidden" : "left as you had it"}.` : "Not docked. The desktop work area is untouched."}</div></div>
-        <div class="dock-row"><button class="btn${dock.docked ? "" : " primary"}" data-dock-toggle>${icon(dock.docked ? "close" : "dock_to_right")}${dock.docked ? "Undock" : "Dock the sidebar"}</button><div class="dock-seg">${edges.map(([id, label]) => `<button class="${dock.edge === id ? "on" : ""}" data-dock-edge="${id}">${esc(label)}</button>`).join("")}</div></div>
+        <h3>Docking</h3>
+        <div class="dock-row"><span>Side</span><div class="dock-seg">${edges.map(([id, label]) => `<button class="${dock.edge === id ? "on" : ""}" data-dock-edge="${id}" aria-pressed="${dock.edge === id}">${esc(label)}</button>`).join("")}</div></div>
         <label class="dock-row"><span>Width</span><input type="range" min="48" max="480" step="4" value="${dock.width}" data-dock-width><code data-dock-width-out>${dock.width} dip</code></label>
         <label class="dock-slot"><input type="checkbox" data-dock-on-start${bar.dockOnStart === true ? " checked" : ""}>${icon("start")}<span>Dock when WinT starts</span></label>
         <label class="dock-slot"><input type="checkbox" data-dock-hide-taskbar${bar.hideTaskbar !== false ? " checked" : ""}>${icon("hide")}<span>Hide the Windows taskbar while the sidebar is docked</span></label>
-        <label class="dock-slot dock-slot-sub"><input type="checkbox" data-dock-hide-taskbar-completely${bar.hideTaskbarCompletely === true ? " checked" : ""}${bar.hideTaskbar === false ? " disabled" : ""}>${icon("visibility_off")}<span>Hide it completely, so notifications cannot slide it back in</span></label>
-        <p>Windows shrinks the desktop work area by this width, so maximized windows stop at the sidebar. Undocking or closing WinT puts the taskbar back exactly as it was.</p>
-        <p>Auto-hiding only slides the taskbar off the edge: Explorer brings it straight back over the rail whenever an app asks for attention with a notification. Hiding it completely takes its windows away instead, so nothing reveals it — not a notification, not the pointer, not the Windows key. If WinT ever stops responding while that is on, press Ctrl+Shift+Esc, find Windows Explorer and restart it; a sign-out or a reboot brings the taskbar back too.</p>
+        <label class="dock-slot dock-slot-sub" title="Nothing reveals it - not a notification, not the pointer, not the Windows key. If WinT stops responding while this is on, press Ctrl+Shift+Esc and restart Windows Explorer; signing out brings the taskbar back too."><input type="checkbox" data-dock-hide-taskbar-completely${bar.hideTaskbarCompletely === true ? " checked" : ""}${bar.hideTaskbar === false ? " disabled" : ""}>${icon("visibility_off")}<span>Hide it completely, so notifications cannot slide it back in</span></label>
       </section>
       <section class="dock-card dock-contents-card">
-        <div class="dock-card-title">${icon("view_sidebar")}<span><h3>Bar contents</h3><p>Choose which controls earn a place on the rail.</p></span></div>
+        <div class="dock-card-title">${icon("view_sidebar")}<span><h3>Bar contents</h3></span></div>
         <div class="dock-slots">${DOCK_SLOTS.map(([id, label, glyph]) => `<label class="dock-slot"><input type="checkbox" data-dock-slot="${id}"${bar.slots[id] !== false ? " checked" : ""}>${icon(glyph)}<span>${esc(label)}</span></label>`).join("")}</div>
         <label class="dock-slot"><input type="checkbox" data-dock-clock-seconds${bar.clockSeconds === true ? " checked" : ""}>${icon("timer")}<span>Show seconds on the clock</span></label>
       </section>
       <section class="dock-card dock-tools-card">
-        <div class="dock-card-title">${icon("build")}<span><h3>Tool shortcuts</h3><p>Each opens in its own window from a section above the bar controls.</p></span></div>
+        <div class="dock-card-title">${icon("build")}<span><h3>Tool shortcuts</h3></span></div>
         ${dockToolsHtml()}
       </section>
       <section class="dock-card">
-        <div class="dock-card-title">${icon("music_note")}<span><h3>Music player</h3><p>Control when the compact player appears below your tool shortcuts.</p></span></div>
+        <div class="dock-card-title">${icon("music_note")}<span><h3>Music player</h3></span></div>
         <div class="dock-choice-grid">
           ${[["always","Always","Keep the latest player ready; its app tag can start the app."],["playing","While playing","Show it only while Windows reports active playback."],["never","Never","Leave the music player off the sidebar."]].map(([id,title,note]) => `<label class="dock-choice${(bar.mediaMode || "playing") === id ? " on" : ""}"><input type="radio" name="dock-media" value="${id}" data-dock-media${(bar.mediaMode || "playing") === id ? " checked" : ""}><span>${icon(id === "always" ? "keep" : id === "playing" ? "graphic_eq" : "visibility_off")}<strong>${title}</strong><small>${note}</small></span></label>`).join("")}
         </div>
       </section>
       <section class="dock-card">
-        <div class="dock-card-title">${icon("palette")}<span><h3>Appearance</h3><p>Changes show on the sidebar straight away.</p></span></div>
+        <div class="dock-card-title">${icon("palette")}<span><h3>Appearance</h3></span></div>
         <div class="dock-choice-grid dock-size-choices">
           ${[["small",14,14,14,"Compact","14 px icons · 14 px text · 14 px tray"],["large",20,16,20,"Large","20 px icons · 16 px text · 20 px tray"]].map(([id,iconSize,textSize,trayIconSize,title,note]) => `<label class="dock-choice${bar.iconSize === iconSize && bar.textSize === textSize && (bar.trayIconSize || 14) === trayIconSize ? " on" : ""}"><input type="radio" name="dock-size" value="${id}" data-dock-preset data-icon-size="${iconSize}" data-text-size="${textSize}" data-tray-icon-size="${trayIconSize}"${bar.iconSize === iconSize && bar.textSize === textSize && (bar.trayIconSize || 14) === trayIconSize ? " checked" : ""}><span>${icon(id === "small" ? "density_small" : "density_large")}<strong>${title}</strong><small>${note}</small></span></label>`).join("")}
         </div>
@@ -390,11 +394,11 @@
           <label class="dock-row"><span>Tray icons</span><input type="range" min="10" max="24" step="1" value="${bar.trayIconSize || 14}" data-dock-size="trayIconSize"><code data-dock-size-out="trayIconSize">${bar.trayIconSize || 14} px</code></label>
         </div>
       </section>
-    </div>`);
+    </div></div>${foot("Every change here applies to the sidebar at once.")}</div>`);
     // Saving a checkbox or tool rebuilds this isolated page. Keep the user's
     // place instead of snapping back to the top after every live change.
     requestAnimationFrame(() => {
-      const scroller = host.querySelector(".win-tool-body");
+      const scroller = host.querySelector(".tool-main");
       if (scroller) scroller.scrollTop = scrollTop;
     });
   }
@@ -412,12 +416,15 @@
   });
   let dockToolQuery = "";
   let dockToolFilter = "common";
+  // Names for the shell's own tools, which this page's catalog does not hold,
+  // so the shortcuts still being read can be drawn by name.
+  const DOCK_SHELL_NAMES = { git: "Git", explorer: "Files", github: "GitHub", ports: "Processes and ports", "disk-space": "Disk space", dns: "DNS" };
   const DOCK_COMMON_TOOLS = ["git", "explorer", "github", "ports", "clipboard", "keep-awake", "focus-mode", "security-audit", "disk-space", "dns", "startup", "time-tracker"];
   function barTools() { return Array.isArray(bar.tools) ? bar.tools.filter((tool) => tool?.id) : []; }
   function dockToolsHtml() {
     if (!toolCatalog) window.__TAURI__?.event?.emit("sidebar:tool-catalog-request").catch(() => {});
     const chosen = barTools();
-    if (toolCatalog === null) return '<div class="dock-tool-loading">Reading the list of tools…</div>';
+    if (toolCatalog === null) return `<div class="dock-tool-loading">${skelRows(DOCK_COMMON_TOOLS.slice(0, 6).map((id) => catalog.find((x) => x.id === id)?.name || DOCK_SHELL_NAMES[id] || id))}</div>`;
     const selected = new Set(chosen.map((tool) => tool.id));
     const commonRank = (tool) => { const rank = DOCK_COMMON_TOOLS.indexOf(tool.id); return rank < 0 ? DOCK_COMMON_TOOLS.length : rank; };
     // Every tool is drawn, whichever tab is showing: a search looks through
@@ -486,13 +493,15 @@
    *  to guess what the shell allowed. */
   async function refreshDock() {
     dockKnown = true;
-    try { dock = await invoke("sidebar_state"); } catch (error) { return; }
+    try { dock = await invoke("sidebar_state"); dockRead = true; } catch (error) { return; }
     if (active === "sidebar") renderSidebar(catalog.find((x) => x.id === "sidebar"));
   }
   async function dockCall(command, args) {
     dockKnown = true;
     try {
-      dock = await work("sidebar", command === "sidebar_close" ? "Undocking the sidebar" : "Docking the sidebar", invoke(command, args));
+      dock = await work("sidebar", command === "sidebar_close" ? "Undocking the sidebar" : command === "sidebar_open" ? "Docking the sidebar" : "Changing the docked sidebar", invoke(command, args));
+      dockRead = true;
+      lastStatus = { tool: "sidebar", message: command === "sidebar_close" ? "Undocked. The taskbar is back as it was." : command === "sidebar_open" ? `Docked to the ${dock.edge === "right" ? "right" : "left"} edge.` : "Sidebar changed.", tone: "ok" };
     } catch (error) { return status(String(error), "bad"); }
     if (active === "sidebar") renderSidebar(catalog.find((x) => x.id === "sidebar"));
   }
