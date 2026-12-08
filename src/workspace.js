@@ -780,9 +780,10 @@
       const settlePreviewEdit = async () => {
         if (!panel.previewDirty) return;
         const pre = panel.preview.querySelector(".ws-preview-code pre");
-        const wantsSave = window.confirm(
-          `"${panel.previewName}" has unsaved changes.\n\nOK to save them, Cancel to discard.`,
-        );
+        // Save or Discard, as the old box offered; Esc discards, as it did.
+        const wantsSave = window.wintConfirm
+          ? (await window.wintConfirm({ title: `Save changes to ${panel.previewName}?`, message: "The file has unsaved changes.", confirmLabel: "Save", cancelLabel: "Discard", icon: "save" })) === true
+          : true;
         if (wantsSave) {
           await savePreview();
         } else {

@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.14",
+      title: "Plain names and WinT's own dialogs throughout",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Moving a torrent while others use the same drives, saving an edited file in a workspace preview, and continuing an old PC Detective audit no longer fall back to the browser's own box. They ask in WinT's confirmation."],
+        ["better", "Loading text names what is being read: Reading git status and tech, Reading listening ports, Checking CLI registration, Starting the tool."],
+        ["fix", "The Connections tool's header and Help called it Network. Path Ping, Hosts File, Disk Space and Link Router are now Path ping, Hosts file, Disk space and Link router."],
+        ["better", "Help lists tools under the same sections as the rail - Home, Code, Network, Windows, Health and fixes, Everyday, Convert - instead of putting the repairs, Sound and Screenshot under More."],
+      ],
+    },
+    {
       version: "0.200.13",
       title: "Docked sidebar opens on its state",
       date: "2026-12-08",

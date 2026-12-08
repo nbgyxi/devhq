@@ -5543,7 +5543,7 @@ function tableRowView(p) {
     return `<tr class="project-row pending" data-path="${esc(p.path)}"><td><strong>${esc(
       p.name
     )}</strong><small>Reading project…</small></td>${extraColumns
-      ? `<td class="table-muted" colspan="${extraColumns}">Loading project…</td>`
+      ? `<td class="table-muted" colspan="${extraColumns}">Reading git status and tech</td>`
       : ""}</tr>`;
   }
   const technologyCells = techColumns.map(([kind]) =>
@@ -6577,7 +6577,7 @@ function mountShell() {
   } catch (err) {
     console.error("Network tool failed to mount", err);
   }
-  try { window.wintPathPing?.mount(el["path-ping-host"]); } catch (err) { console.error("Path Ping failed to mount", err); }
+  try { window.wintPathPing?.mount(el["path-ping-host"]); } catch (err) { console.error("Path ping failed to mount", err); }
   try { window.wintExplorer?.mount(el["explorer-host"]); } catch (err) { console.error("Files failed to mount", err); }
   try { window.wintDiskSpace?.mount(el["disk-space-host"]); } catch (err) { console.error("Disk space failed to mount", err); }
   try { window.wintGithub?.mount(el["github-host"]); } catch (err) { console.error("GitHub failed to mount", err); }
@@ -7441,7 +7441,7 @@ async function handleModelAction(target) {
   const check = target.closest("[data-model-verify]") || target.closest("[data-model-detect]");
   if (check) {
     const id = check.dataset.modelVerify || check.dataset.modelDetect;
-    busy(check, "Checking…");
+    busy(check, "Checking the agent");
     const result = await invoke("ai_agent_verify", { id })
       .catch((error) => ({ state: "broken", summary: String(error), fix: "reinstall", fixLabel: "Reinstall" }));
     setModelNote(`agent:${id}`, result.state === "ready" ? "ok" : "bad", result.summary, result.fix || "", result.fixLabel || "");
@@ -7507,7 +7507,7 @@ async function handleModelAction(target) {
   if (verifyKey) {
     const id = verifyKey.dataset.keyVerify;
     const input = el["settings-host"].querySelector(`[data-key-input="${CSS.escape(id)}"]`);
-    busy(verifyKey, "Checking…");
+    busy(verifyKey, "Checking the key");
     try {
       const message = await invoke("assistant_cloud_verify", { provider: id, key: input?.value.trim() || "" });
       setModelNote(`key:${id}`, "ok", message);
@@ -7662,12 +7662,12 @@ function renderSettings() {
             <input class="setting-check" id="setting-time-tracker" type="checkbox" />
           </label>
           <label class="settings-row" for="setting-demo-mode">
-            <span><strong>Demo mode</strong><small>Make every window safe to photograph: project names, folders and scan roots, and Link Router's sites and browser profiles, are replaced by made-up ones, and a project's git remote is left out. Only what is drawn changes - every action still works on the real folder, profile and address.</small></span>
+            <span><strong>Demo mode</strong><small>Make every window safe to photograph: project names, folders and scan roots, and Link router's sites and browser profiles, are replaced by made-up ones, and a project's git remote is left out. Only what is drawn changes - every action still works on the real folder, profile and address.</small></span>
             <input class="setting-check" id="setting-demo-mode" type="checkbox" />
           </label>
           <div class="settings-row">
             <span><strong>WinT command-line interface</strong><small id="setting-cli-status">Checking whether <code>wint</code> is available in new terminals…</small></span>
-            <button class="btn setting-control" id="setting-cli-toggle" type="button" disabled>Checking…</button>
+            <button class="btn setting-control" id="setting-cli-toggle" type="button" disabled>Checking CLI registration</button>
           </div>
           <div class="settings-row danger-row">
             <span><strong>Reset WinT</strong><small>Forget the folders, language, appearance and terminals, and start over as if the app had just been installed.</small></span>
@@ -9481,7 +9481,7 @@ async function askTorrentDefault() {
 
 /** The same question as `askTorrentDefault`, for links.
  *
- *  Only asked of somebody who has opened the Link Router at least once - that
+ *  Only asked of somebody who has opened the Link router at least once - that
  *  is what registers WinT as a browser at all, and `browser_assoc_should_ask`
  *  uses it as the proof that routing links is something this install does. An
  *  install that never opens the tool is never asked.

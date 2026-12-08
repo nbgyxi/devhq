@@ -2897,20 +2897,19 @@ Click to open in Explorer` : "";
       // that standing other torrents down is the user's decision rather than
       // something that happens to them.
       return void invoke("torrent_move_preview", { id: row.id, destination })
-        .then((plan) => {
+        .then(async (plan) => {
           const others = plan?.competing || [];
           if (others.length) {
-            const names = others.slice(0, 8).map((other) => `• ${other.name}`).join("\n");
-            const more = others.length > 8 ? `\n…and ${others.length - 8} more` : "";
-            const ok = confirm(
-              `${others.length} other torrent(s) are using these drives:\n\n${names}${more}\n\n` +
-              "A move has to have the drives to itself — anything else reading or writing " +
-              "them makes it many times slower and can make it give up on files it would " +
-              "otherwise have taken.\n\n" +
-              "They will be paused for the length of the move and started again afterwards. " +
-              "Torrents you paused yourself stay paused.\n\nMove it now?",
-            );
-            if (!ok) return void note("");
+            if (!window.wintConfirm) return void note("Could not ask before pausing other torrents, so nothing was moved.");
+            const names = others.slice(0, 8).map((other) => other.name).join(", ");
+            const more = others.length > 8 ? ` and ${others.length - 8} more` : "";
+            const ok = await window.wintConfirm({
+              title: `Pause ${others.length} other torrent${others.length === 1 ? "" : "s"} for the move?`,
+              message: `${names}${more} ${others.length === 1 ? "is" : "are"} using these drives. A move needs the drives to itself: anything else reading or writing them makes it many times slower and can make it give up on files. They are paused for the length of the move and started again afterwards. Torrents you paused yourself stay paused.`,
+              confirmLabel: "Move now",
+              icon: "drive_file_move",
+            });
+            if (ok !== true) return void note("");
           }
           note(`Moving ${row.name} to ${plan?.destination || destination}…`);
           return invoke("torrent_move_start", {

@@ -16,7 +16,7 @@ function mount(host) {
     <header class="tool-head path-head">
       <button class="btn back tool-back" type="button" data-open-tool="overview">${icon("arrow_back")}Back</button>
       <span class="tool-plate">${icon("route")}</span>
-      <span class="tool-title"><strong>Path Ping</strong><small>latency and loss, hop by hop</small></span>
+      <span class="tool-title"><strong>Path ping</strong><small>latency and loss, hop by hop</small></span>
       <button class="tool-popout" type="button" data-popout-tool="path-ping"></button>
       <button class="tool-pin" id="tool-pin-path-ping" type="button" data-pin-tool="path-ping"></button>
       <button class="tool-close" type="button" data-open-tool="overview">${icon("close")}</button>

@@ -832,7 +832,7 @@
     const script = document.createElement("script");
     script.src = "browser.js";
     script.onload = mount;
-    script.onerror = () => { node.innerHTML = '<div class="win-empty">Link Router could not load.</div>'; };
+    script.onerror = () => { node.innerHTML = '<div class="win-empty">Link router could not load.</div>'; };
     document.head.appendChild(script);
   }
 
@@ -933,7 +933,7 @@
     const groups = completeCliGroups.map(([name, commands]) => `<section class="help-panel"><header>${icon("terminal")}<strong>${esc(name)}</strong></header>${commands.map(([command, detail, copy = command]) => `<button class="help-command" type="button" data-cli-copy="${esc(copy)}" title="Copy command"><code>${esc(command)}</code><span>${esc(detail)}</span>${icon("content_copy")}</button>`).join("")}</section>`).join("");
     host.innerHTML = header(tool, `<div class="help-page cli-help-page">
       <div class="win-status" data-win-status>Checking CLI registration…</div>
-      <div class="cli-help-actions"><button class="btn primary" type="button" data-cli-toggle disabled>Checking…</button><button class="btn" type="button" data-cli-copy="wint help">${icon("content_copy")}Copy <code>wint help</code></button></div>
+      <div class="cli-help-actions"><button class="btn primary" type="button" data-cli-toggle disabled>Checking CLI registration</button><button class="btn" type="button" data-cli-copy="wint help">${icon("content_copy")}Copy <code>wint help</code></button></div>
       <div class="help-columns cli-help-columns">${groups}</div>
       <section class="help-panel"><header>${icon("info")}<strong>Conventions and safety</strong></header><ul><li>Run <code>wint help</code> for the complete command list.</li><li>Paths may be absolute, so the current terminal does not need to be inside WinT.</li><li>Errors go to stderr and return a non-zero exit code.</li><li>Process termination verifies PID, executable, and process name before acting.</li><li>Registry, repair, hosts-file, and process commands can change the machine; review arguments before running them.</li></ul></section>
     </div>`);
@@ -1228,11 +1228,11 @@
       github:{name:'GitHub',icon:'merge',hint:'pull requests, issues and Actions in one inbox'},
       explorer:{name:'Files',icon:'folder_open',hint:'browse a folder and filter by file type'},
       ports:{name:'Processes and ports',icon:'lan',hint:'ports, processes, resource use and safe kill'},
-      network:{name:'Network',icon:'network_check',hint:'live traffic and the process behind it'},
+      network:{name:'Connections',icon:'network_check',hint:'live traffic and the process behind it'},
       dns:{name:'DNS',icon:'dns',hint:'lookups and resolver comparison'},
-      hosts:{name:'Hosts File',icon:'edit_note',hint:'safely edit hostname overrides'},
-      'path-ping':{name:'Path Ping',icon:'route',hint:'latency and packet loss at every hop'},
-      'disk-space':{name:'Disk Space',icon:'hard_drive',hint:'see what fills a drive, drill into folders'},
+      hosts:{name:'Hosts file',icon:'edit_note',hint:'safely edit hostname overrides'},
+      'path-ping':{name:'Path ping',icon:'route',hint:'latency and packet loss at every hop'},
+      'disk-space':{name:'Disk space',icon:'hard_drive',hint:'see what fills a drive, drill into folders'},
     };
     const describe=(id)=>{
       const known=byId(id);
@@ -1240,23 +1240,23 @@
       const one=shellTools[id];
       return one?{id,...one}:null;
     };
-    // Grouped by the job somebody came to do, not by which part of WinT
-    // happens to implement it. The old headings split on that — "Core" held
-    // the network tools, and everything else fell into one "technical" heap,
-    // so the way to find a tool was to read all of it.
+    // The same sections, in the same order, as the rail on the left
+    // (NAV_SECTIONS in app.js). This page also runs in a tool window that
+    // cannot read app.js, so the list is mirrored here: keep the two in step.
     const groups=[
-      ['Your code','code_blocks',['overview','projects','git','github','explorer','cli']],
+      ['Home','home',['overview']],
+      ['Code','code',['projects','git','github','explorer','cli']],
       ['Network','lan',['ports','network','speed-test','dns','hosts','path-ping','browser','torrents']],
-      ['Inside Windows','settings_applications',['registry','system','events','log-tail','disk-space','disk-check','startup','lock-inspector','sidebar']],
-      ['Diagnose and protect','shield',['security-audit','stall-watch','health']],
-      ['Every day','bolt',['notepad','clipboard','focus-mode','keep-awake','time-tracker']],
+      ['Windows','grid_view',['registry','system','events','log-tail','disk-space','disk-check','startup','lock-inspector','sidebar']],
+      ['Health and fixes','health_and_safety',['security-audit','stall-watch','health','repair-audio','repair-gpu','repair-bounds','repair-net','repair-wifi','repair-radio','repair-usb','repair-shell','repair-spooler']],
+      ['Everyday','wb_sunny',['repair-swap','notepad','clipboard','screenshot','focus-mode','keep-awake','time-tracker']],
     ].map(([name,glyph,ids])=>({name,glyph,items:ids.map(describe).filter(Boolean)}));
     // A tool added to the catalog and never named above still has to show up,
     // or the help screen quietly stops listing part of the app.
     const placed=new Set(['help',...groups.flatMap((group)=>group.items.map((item)=>item.id))]);
     const rest=catalog.filter((item)=>!placed.has(item.id)).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
     if(rest.length)groups.push({name:'More',glyph:'more_horiz',items:rest});
-    if(utility.length)groups.push({name:'Convert, encode and hash',glyph:'tag',items:utility});
+    if(utility.length)groups.push({name:'Convert',glyph:'swap_horiz',items:utility});
     const cards=(items)=>items.map((item)=>`<button type="button" class="help-tool" data-help-tool="${esc(item.id)}" title="Open ${esc(item.name)}">${icon(item.icon)}<span><strong>${esc(item.name)}</strong><small>${esc(item.hint)}</small></span>${icon('arrow_forward')}</button>`).join('');
     const rows=(items)=>items.map(([name,detail])=>`<div class="help-command"><code>${esc(name)}</code><span>${esc(detail)}</span></div>`).join('');
     const searchableCommands=rows([['<project>','Open that project'],['Run <project>','Run its detected start command; only offered when one is known'],['Terminal — <project>','Open a terminal in its folder'],['Pull <project>','Run git pull; only offered for Git projects'],['Rescan projects','Scan configured project folders again (F5)'],['Toggle terminal panel','Show or hide docked terminals (Ctrl+`)'],['Show / Remove <filter>','Turn a project filter on or off'],['Kill <process | PID | port>','Terminate a matching process']]);

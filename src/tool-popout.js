@@ -139,7 +139,7 @@
       return { id: "network", name: "Connections", icon: "network_check", hint: "watch the packets crossing the wire, live" };
     }
     if (id === "path-ping") {
-      return { id: "path-ping", name: "Path Ping", icon: "route", hint: "latency and loss, hop by hop" };
+      return { id: "path-ping", name: "Path ping", icon: "route", hint: "latency and loss, hop by hop" };
     }
     if (id === "explorer") {
       return { id: "explorer", name: "Files", icon: "folder_open", hint: "browse a folder and filter it by type in one click" };
@@ -542,7 +542,7 @@
         <label class="field ports-filter" for="pop-port-filter">${icon("filter_alt")}
           <input id="pop-port-filter" spellcheck="false" placeholder="Port, process, PID..." />
         </label>
-        <span class="win-status" data-ports-status>Reading…</span>
+        <span class="win-status" data-ports-status>Reading listening ports</span>
       </div>
       <div class="ports-pop-list" data-ports-list></div>`;
 
@@ -592,7 +592,7 @@
     };
 
     const load = async () => {
-      status.textContent = "Reading…";
+      status.textContent = "Reading listening ports";
       try {
         const rows = await invoke("port_list");
         entries = flatten(Array.isArray(rows) ? rows : []);
