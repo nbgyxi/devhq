@@ -2965,6 +2965,12 @@ html[dir="rtl"] .pins-pop{right:auto;left:6px;direction:rtl;text-align:right}
 .target-row:disabled{cursor:default;opacity:.7}
 .tool-main>.win-controls{padding:0}
 .tool-detail>.log-tail-output{flex:1;height:auto;min-height:240px}
+.tool-note{margin-top:-6px;font-size:11.5px;line-height:1.45;color:var(--n-dim,var(--dim))}
+.tool-options>label input{min-width:0;padding:2px 4px;border:0;background:transparent;color:inherit;font:600 12px 'Cascadia Mono',Consolas,monospace}
+.tool-options>label input:disabled{opacity:.45}
+.tool-options>label:has(input:disabled){cursor:default}
+.tool-detail>.awake-history>div{max-height:none}
+.tool-detail>.awake-call{margin:0}
 .tool-result{margin:0;padding:10px 12px;border:1px solid var(--n-line,var(--line));border-radius:10px;background:var(--n-card,var(--bg1));font:12px/1.5 'Cascadia Mono',Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .tool-result[data-tone=bad]{color:var(--red)}
 /* A row that is still coming: its name, greyed, and a shimmer where the

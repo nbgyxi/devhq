@@ -16,6 +16,16 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.9",
+      title: "Keep awake on one page",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Keep awake opens on whether the PC is held awake, what for, and until when, in large type, with Keep awake and Let it sleep beside it."],
+        ["better", "The seven panels are now rows of options. A click applies at once - while a hold is running, changing what it keeps awake or for how long changes the running hold."],
+        ["fix", "Errors from Keep awake had nowhere to show and were lost. A footer now shows the last thing it did, with a button for Windows power settings."],
+      ],
+    },
+    {
       version: "0.200.8",
       title: "Log tail and Lock inspector stand on their own",
       date: "2026-12-08",
