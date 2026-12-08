@@ -4573,14 +4573,16 @@ pub fn run() {
                 // of their own and get a few seconds; what has not finished
                 // by then is left behind rather than the user kept waiting.
                 shutdown_within(std::time::Duration::from_secs(3), || {
+                    // The tracker first: it is the user's own data, and the
+                    // two after it wait on other processes, which is where a
+                    // budget runs out. The tracker flushes on a timer while it
+                    // samples; whatever the last flush missed is written here.
+                    time_tracker::shutdown();
                     term::shutdown();
                     // A pktmon session outliving the window would go on
                     // filtering this machine's traffic with nothing left to
                     // show for it.
                     network::shutdown();
-                    // The tracker flushes on a timer while it samples; whatever
-                    // the last flush missed is written down here.
-                    time_tracker::shutdown();
                 });
                 // Closing the window is closing the app. The hidden Search and
                 // Clipboard windows would otherwise hold the event loop open,
