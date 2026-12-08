@@ -1825,7 +1825,20 @@
   /** Enough markdown for what a chat answer actually contains: fenced code,
    *  inline code, bold, and paragraphs. Everything is escaped first, so this
    *  can only ever add the tags it puts in itself. */
+  // A finished answer is drawn again on every frame of the one after it, and
+  // its text never changes, so its markup is kept rather than parsed again.
+  const markdownMade = new Map();
   function markdown(text) {
+    const known = markdownMade.get(text);
+    if (known !== undefined) return known;
+    const made = markdownUncached(text);
+    // The answer being revealed misses every frame; a bound keeps those
+    // passing versions from piling up over a long session.
+    if (markdownMade.size >= 2000) markdownMade.clear();
+    markdownMade.set(text, made);
+    return made;
+  }
+  function markdownUncached(text) {
     const fences = [];
     let out = esc(text).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
       fences.push(`<pre class="ws-code"${lang ? ` data-lang="${esc(lang)}"` : ""}><button type="button" class="ws-code-copy" data-copy-code title="Copy code" aria-label="Copy code">${
@@ -2534,7 +2547,10 @@
   const joinsRun = (turn) => turn.role === "tool" || drawsNothing(turn)
     || (turn.role === "thought" && !turn.text.trim());
 
-  function agentLogHtml(tab) {
+  /** The log as one string per thing on screen - a turn, a run of steps, the
+   *  thinking line - in order. Kept apart so a frame can replace only the
+   *  ones whose markup changed; see `patchAgentLog`. */
+  function agentLogParts(tab) {
     const parts = [];
     for (let i = 0; i < tab.turns.length; i++) {
       const turn = tab.turns[i];
@@ -2556,7 +2572,52 @@
     }
     if (isAgentBusy(tab)) parts.push(agentThinkingHtml(tab));
     else if (tab.receipt) parts.push(`<div class="ws-turn receipt">${esc(tab.receipt)}</div>`);
-    return parts.join("");
+    return parts.filter(Boolean);
+  }
+
+  /** Puts the log on screen, touching only what changed.
+   *
+   *  A streaming answer redraws the log every frame while it is revealed, and
+   *  replacing the whole log each time made every frame cost the entire
+   *  conversation: every answer parsed again, every node rebuilt and laid out
+   *  again. Late in a long agent run that took longer than a frame, and the
+   *  Workspace stopped answering clicks while the agent was still writing.
+   *  Now an unchanged part keeps its node, and a typical frame replaces one -
+   *  the answer being written - which also keeps a selection or a hover in
+   *  the older turns alive.
+   *
+   *  The nodes are remembered rather than read back from the DOM, so a card
+   *  drawn into the log in between (installing, opening a conversation) is
+   *  noticed and the next draw starts the log over. */
+  function patchAgentLog(tab, parts) {
+    const log = tab.log;
+    const prev = tab.logParts;
+    const nodes = tab.logNodes;
+    const intact = prev && nodes && log.children.length === nodes.length
+      && nodes.every((node, i) => log.children[i] === node);
+    if (!intact) {
+      log.innerHTML = parts.join("");
+      tab.logParts = parts;
+      tab.logNodes = [...log.children];
+      // A part that draws as more than one element would throw every later
+      // index off; such a log is simply drawn whole, every time.
+      if (tab.logNodes.length !== parts.length) tab.logParts = null;
+      return;
+    }
+    const next = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (prev[i] === parts[i] && nodes[i]) { next.push(nodes[i]); continue; }
+      const made = document.createElement("template");
+      made.innerHTML = parts[i];
+      if (made.content.childElementCount !== 1) { tab.logParts = null; return patchAgentLog(tab, parts); }
+      const node = made.content.firstElementChild;
+      if (nodes[i]) nodes[i].replaceWith(node);
+      else log.append(node);
+      next.push(node);
+    }
+    for (let i = parts.length; i < nodes.length; i++) nodes[i].remove();
+    tab.logParts = parts;
+    tab.logNodes = next;
   }
 
   /** Whether a turn is still in flight. Not the same question as whether text
@@ -2773,8 +2834,16 @@
     }
 
     const stick = tab.log.scrollTop + tab.log.clientHeight >= tab.log.scrollHeight - 40;
-    tab.log.innerHTML = agentLogHtml(tab);
+    const drawStarted = performance.now();
+    patchAgentLog(tab, agentLogParts(tab));
     if (stick) tab.log.scrollTop = tab.log.scrollHeight;
+    // A slow draw is the fault this panel froze on once; if it ever creeps
+    // back, the log says so with the size of the conversation that caused it.
+    const drawMs = performance.now() - drawStarted;
+    if (drawMs > 100 && Date.now() - (tab.slowDrawNotedAt || 0) > 30000) {
+      tab.slowDrawNotedAt = Date.now();
+      window.wintErrorLog?.note(`Drawing the ${spec.label} chat took ${Math.round(drawMs)} ms (${tab.turns.length} turns)`);
+    }
     revealAgentText(panel, tab);
   }
 

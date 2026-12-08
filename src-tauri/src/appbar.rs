@@ -19,7 +19,7 @@
 //! `teardown` is called from every path that ends the app.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use serde::Serialize;
@@ -59,6 +59,8 @@ pub(crate) const SIDEBAR_LABEL: &str = "sidebar";
 /// has to be unique within this window, and the window is ours alone.
 const APPBAR_CALLBACK: u32 = WM_APP + 0x40;
 const RECHECK_TASKBAR: u32 = WM_APP + 0x41;
+/// Posted when the rail is found somewhere other than where `place` put it.
+const REPLACE_RAIL: u32 = WM_APP + 0x42;
 const SUBCLASS_ID: usize = 0x5744;
 
 /// Width in device-independent pixels, before the monitor's scaling.
@@ -90,6 +92,17 @@ static TASKBAR_WAS: AtomicU32 = AtomicU32::new(u32::MAX);
 static IN_MENU: AtomicBool = AtomicBool::new(false);
 /// A shell notification that arrived while a menu was up.
 static PLACE_DEFERRED: AtomicBool = AtomicBool::new(false);
+
+/// True when the last `place` was pushed off the screen edge by the shell.
+/// See `place`: a new push gets one re-registration, a lasting one is left be.
+static PUSHED: AtomicBool = AtomicBool::new(false);
+
+/// Where `place` last put the rail, left and right edge, in physical pixels.
+static PLACED_LEFT: AtomicI32 = AtomicI32::new(i32::MIN);
+static PLACED_RIGHT: AtomicI32 = AtomicI32::new(i32::MIN);
+/// When the rail was last moved back (ms since start), so two parties that
+/// both insist on a position cannot spin the window thread.
+static LAST_REPLACE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the real taskbar should be auto-hidden while we hold the edge, as
 /// the last dock or configure asked for. Remembered because a shell that has
@@ -316,15 +329,56 @@ unsafe fn place(hwnd: HWND) {
             bottom: screen.bottom,
         }
     };
-    shell(ABM_QUERYPOS, "SHAppBarMessage ABM_QUERYPOS", &mut data);
-    if edge == ABE_RIGHT {
-        data.rc.left = data.rc.right - thickness;
-    } else {
-        data.rc.right = data.rc.left + thickness;
+    let wanted = data.rc;
+    // QUERYPOS may move the rectangle along the docking axis to make room for
+    // appbars that were there first; the thickness is reapplied before SETPOS,
+    // which may move it again. Both answers count.
+    let negotiate = |data: &mut APPBARDATA| -> (RECT, RECT) {
+        data.rc = wanted;
+        shell(ABM_QUERYPOS, "SHAppBarMessage ABM_QUERYPOS", data);
+        let queried = data.rc;
+        if edge == ABE_RIGHT {
+            data.rc.left = data.rc.right - thickness;
+        } else {
+            data.rc.right = data.rc.left + thickness;
+        }
+        shell(ABM_SETPOS, "SHAppBarMessage ABM_SETPOS", data);
+        (queried, data.rc)
+    };
+    let pushed = |rc: &RECT| {
+        if edge == ABE_RIGHT {
+            rc.right < wanted.right
+        } else {
+            rc.left > wanted.left
+        }
+    };
+    // Explorer can keep a stale record of this bar and answer as if the strip
+    // it already holds belonged to someone else. It happens when the taskbar
+    // comes back from auto-hide: the rail moved in by its own width and left
+    // an empty strip at the edge. A push that was not there last time gets
+    // one fresh registration, which drops the stale record, and is asked
+    // again. If the push survives that, another appbar really is at the edge
+    // and the rail sits beside it - and later calls leave it alone, so two
+    // appbars never trade re-registrations back and forth.
+    let (queried, set) = negotiate(&mut data);
+    if (pushed(&queried) || pushed(&set)) && !PUSHED.load(Ordering::SeqCst) {
+        let mut fresh = appbar_data(hwnd);
+        shell(ABM_REMOVE, "SHAppBarMessage ABM_REMOVE (stale position)", &mut fresh);
+        shell(ABM_NEW, "SHAppBarMessage ABM_NEW (stale position)", &mut fresh);
+        let (again_q, again_s) = negotiate(&mut data);
+        let line = format!(
+            "Explorer moved the rail off the screen edge: wanted {}..{}, QUERYPOS gave {}..{}, SETPOS {}..{}; after registering again {}..{} / {}..{}",
+            wanted.left, wanted.right, queried.left, queried.right, set.left, set.right,
+            again_q.left, again_q.right, again_s.left, again_s.right,
+        );
+        // Written from a thread of its own: this runs on the drawing thread.
+        std::thread::spawn(move || crate::health::record("appbar", line));
     }
-    shell(ABM_SETPOS, "SHAppBarMessage ABM_SETPOS", &mut data);
+    PUSHED.store(pushed(&data.rc), Ordering::SeqCst);
 
     let rc = data.rc;
+    PLACED_LEFT.store(rc.left, Ordering::SeqCst);
+    PLACED_RIGHT.store(rc.right, Ordering::SeqCst);
     // Asking for HWND_TOPMOST again does not just keep the rail topmost, it
     // raises it to the front of the topmost band — over the rail's own popup
     // menus, which are topmost windows too. The shell sends these
@@ -1059,7 +1113,17 @@ unsafe extern "system" fn sidebar_proc(
             recheck_taskbar_after_unlock(hwnd);
         }
         RECHECK_TASKBAR => ensure_taskbar_hidden(hwnd),
-        WM_WINDOWPOSCHANGED => notify_pos_changed(hwnd),
+        WM_WINDOWPOSCHANGED => {
+            notify_pos_changed(hwnd);
+            moved_by_someone_else(hwnd);
+        }
+        REPLACE_RAIL => {
+            if IN_MENU.load(Ordering::SeqCst) {
+                PLACE_DEFERRED.store(true, Ordering::SeqCst);
+            } else {
+                place(hwnd);
+            }
+        }
         // A menu is opening. Every menu on the rail goes through here,
         // including the one a right-click on a tray icon opens, which is
         // where this thread and Explorer used to meet head on.
@@ -1076,6 +1140,36 @@ unsafe extern "system" fn sidebar_proc(
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// The rail is docked, so nothing but `place` should move it. When it turns
+/// up somewhere else anyway - showing the taskbar again has done this, leaving
+/// an empty strip at the screen edge - say so in the log and put it back. At
+/// most once a second, so a second party that keeps moving it cannot turn this
+/// into a loop.
+unsafe fn moved_by_someone_else(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let (left, right) = (PLACED_LEFT.load(Ordering::SeqCst), PLACED_RIGHT.load(Ordering::SeqCst));
+    if HOST.load(Ordering::SeqCst) == 0 || left == i32::MIN {
+        return;
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() || (rect.left == left && rect.right == right) {
+        return;
+    }
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let last = LAST_REPLACE_MS.load(Ordering::SeqCst);
+    if last != 0 && now - last < 1000 {
+        return;
+    }
+    LAST_REPLACE_MS.store(now, Ordering::SeqCst);
+    let line = format!(
+        "the rail was moved to {}..{} after it was placed at {}..{}; placing it again",
+        rect.left, rect.right, left, right
+    );
+    std::thread::spawn(move || crate::health::record("appbar", line));
+    let _ = PostMessageW(Some(hwnd), REPLACE_RAIL, WPARAM(0), LPARAM(0));
 }
 
 unsafe fn undock(hwnd: HWND) {
@@ -1262,7 +1356,7 @@ pub async fn sidebar_open(
                 .focused(false)
                 .visible(false)
                 .shadow(false)
-                .background_color(tauri::webview::Color(12, 13, 17, 255))
+                .background_color(tauri::webview::Color(18, 18, 17, 255))
                 .build()
                 .map(|_| ())
                 .map_err(|e| format!("Could not open the sidebar: {e}"))

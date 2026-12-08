@@ -177,6 +177,8 @@ const state = {
   /** Where the pins live: false keeps the handful of chips in the status bar,
    *  true gives them a shelf of their own above it with room to wrap. */
   pinsPanel: false,
+  navSection: "home",
+  navOpen: true,
   /** Which words a workspace's Save & upload panel uses: false spells out what
    *  each button does, true says commit, push, pull and branch. The panel is
    *  the same panel either way - somebody who knows git should not have to
@@ -567,6 +569,8 @@ function loadPrefs() {
     // A pin for a tool this build no longer has is dropped rather than left in
     // the bar as a chip that leads nowhere.
     if (typeof p.pinsPanel === "boolean") state.pinsPanel = p.pinsPanel;
+    if (typeof p.navSection === "string") state.navSection = p.navSection;
+    if (typeof p.navOpen === "boolean") state.navOpen = p.navOpen;
     if (typeof p.gitWording === "boolean") state.gitWording = p.gitWording;
     if (Array.isArray(p.toolPins)) {
       state.toolPins = p.toolPins.filter((id) => TOOLS.some((tool) => tool.id === id));
@@ -642,6 +646,8 @@ function savePrefs() {
         favorites: [...state.favorites],
         toolPins: state.toolPins,
         pinsPanel: state.pinsPanel,
+        navSection: state.navSection,
+        navOpen: state.navOpen,
         gitWording: state.gitWording,
         toolPopouts: state.toolPopouts,
         toolRecent: state.toolRecent,
@@ -3878,7 +3884,7 @@ const TOOLS = [
   },
   {
     id: "ports",
-    name: "Process Explorer",
+    name: "Processes and ports",
     icon: "lan",
     hint: "ports, PIDs, what is holding :3000, and kill",
     /** Extra words the tool should answer to that its name does not contain. */
@@ -3906,7 +3912,7 @@ const TOOLS = [
   },
   {
     id: "network",
-    name: "Network",
+    name: "Connections",
     icon: "network_check",
     hint: "watch the packets crossing the wire, live",
     keywords: "network networking packet packets capture sniff sniffer analyzer pktmon wireshark tcpdump pcap pcapng traffic tcp udp tls ssl https http dns quic icmp arp frames wire live monitor inspect throughput bandwidth speed connections sockets adapter interface nic ethernet port ip who is talking",
@@ -3915,7 +3921,7 @@ const TOOLS = [
   },
   {
     id: "path-ping",
-    name: "Path Ping",
+    name: "Path ping",
     icon: "route",
     hint: "find latency and packet loss at every hop",
     keywords: "pathping ping traceroute tracert mtr route hops hop latency lag rtt jitter slow packet loss dropped timeout unreachable connectivity reachable network diagnose troubleshoot internet connection quality",
@@ -3933,7 +3939,7 @@ const TOOLS = [
   },
   {
     id: "disk-space",
-    name: "Disk Space Usage",
+    name: "Disk space",
     icon: "hard_drive",
     hint: "see what fills a drive and drill into every folder",
     keywords: "disk space usage storage capacity drive volume size big large biggest largest folder directory file files treemap spacesniffer windirstat treesize scan scanner full out of space free up cleanup clean delete reveal explorer what is filling",
@@ -3948,6 +3954,7 @@ const TOOLS = [
     hint: tool.hint,
     keywords: tool.keywords,
     sidebarGroup: "converters",
+    cat: tool.cat,
     open: () => openUtilTool(tool.id),
     active: () => state.activeView === "tools" && state.utilToolId === tool.id,
   }))),
@@ -6355,6 +6362,7 @@ function mountShell() {
       </div>
     </div>
 
+    <nav class="nav" id="nav" aria-label="Sections" hidden></nav>
     <main class="home-page" id="home-host" hidden></main>
     <main class="projects-page" id="projects-host" hidden>
     <header class="tool-head">
@@ -6424,7 +6432,7 @@ function mountShell() {
                 title="Back to the overview">${icon("arrow_back")}Back</button>
         <span class="tool-plate">${icon("lan")}</span>
         <span class="tool-title">
-          <strong>Process Explorer</strong>
+          <strong>Processes and ports</strong>
           <small>ports, PIDs, what is holding :3000, and kill</small>
         </span>
         ${window.wintMaturity?.badge("ports") ?? ""}
@@ -6517,7 +6525,7 @@ function mountShell() {
         <div class="status-pins" id="status-pins"></div>
         <div class="pins-pop" id="pins-pop" role="dialog" aria-label="All pinned tools" hidden></div>
       </div>
-      <button class="status-btn" id="toggle-assistant" title="Open AI assistant" aria-label="Open AI assistant" aria-pressed="false">${icon("auto_awesome")}<span class="label">AI</span></button>
+      <button class="status-btn" id="toggle-assistant" title="Open AI assistant" aria-label="Open AI assistant" aria-pressed="false">${icon("auto_awesome")}<span class="label">Assistant</span></button>
       <button class="status-btn" id="status-term" title="Open a terminal" aria-expanded="false">${icon(
         "terminal"
       )}<span class="label">Terminal</span><span class="term-count" hidden>0</span></button>
@@ -6535,7 +6543,7 @@ function mountShell() {
     "banner-host", "summary", "summary-stats", "cockpit-bar", "cockpit-report", "scroll", "grid", "home-host", "projects-host", "ports-host", "dns-host", "hosts-host", "network-host", "path-ping-host", "explorer-host", "disk-space-host", "github-host", "git-host", "tools-host", "windows-tools-host", "isolated-tool-host", "isolated-tool-slot", "port-filter-input", "port-pins", "port-tabs", "port-sort", "port-live", "ports-list", "ports-detail", "ports-dialogs", "detail-host", "settings-host", "open-settings", "toggle-theme",
     "status-term", "status-term-popout", "status-progress", "status-version", "changelog-pop",
     "status-feedback-wrap", "status-feedback",
-    "status-pins-wrap", "status-pins", "pins-pop", "pins-panel",
+    "status-pins-wrap", "status-pins", "pins-pop", "pins-panel", "nav",
   ]) {
     el[id] = document.getElementById(id);
   }
@@ -6544,6 +6552,7 @@ function mountShell() {
   // toolbars and other shell regions can resize its slot without resizing the
   // OS window, so observe the slot itself and mirror every resulting rectangle.
   renderSearchHint();
+  mountNav();
 
   new ResizeObserver(() => syncEmbeddedTool()).observe(el["isolated-tool-slot"]);
 
@@ -6570,7 +6579,7 @@ function mountShell() {
   }
   try { window.wintPathPing?.mount(el["path-ping-host"]); } catch (err) { console.error("Path Ping failed to mount", err); }
   try { window.wintExplorer?.mount(el["explorer-host"]); } catch (err) { console.error("Files failed to mount", err); }
-  try { window.wintDiskSpace?.mount(el["disk-space-host"]); } catch (err) { console.error("Disk Space Usage failed to mount", err); }
+  try { window.wintDiskSpace?.mount(el["disk-space-host"]); } catch (err) { console.error("Disk space failed to mount", err); }
   try { window.wintGithub?.mount(el["github-host"]); } catch (err) { console.error("GitHub failed to mount", err); }
   try { window.wintGit?.mount(el["git-host"]); } catch (err) { console.error("Git failed to mount", err); }
   try { window.wintUtilTools?.mount(el["tools-host"]); } catch (err) { console.error("Util tools failed to mount", err); }
@@ -6670,6 +6679,114 @@ function idleDetail() {
   return "";
 }
 
+/* ------------------------------------------------------------ the sections
+
+   The rail down the left edge holds seven sections, the pinned tools and
+   Settings. Next to it, the tools of the selected section. Every tool has one
+   section; search still reaches all of them. The rail and the list are
+   buttons only, so redrawing them never disturbs an input. */
+
+const NAV_SECTIONS = [
+  { id: "home", name: "Home", icon: "home", tools: ["overview", "help"] },
+  { id: "code", name: "Code", icon: "code", tools: ["projects", "git", "github", "explorer", "cli"] },
+  { id: "network", name: "Network", icon: "lan", tools: ["ports", "network", "speed-test", "dns", "hosts", "path-ping", "browser", "torrents"] },
+  { id: "windows", name: "Windows", icon: "grid_view", tools: ["registry", "system", "events", "log-tail", "disk-space", "disk-check", "startup", "lock-inspector", "sidebar"] },
+  { id: "health", name: "Health and fixes", short: "Health", icon: "health_and_safety", tools: ["security-audit", "stall-watch", "health", "#One-click fixes", "repair-audio", "repair-gpu", "repair-bounds", "repair-net", "repair-wifi", "repair-radio", "repair-usb", "repair-shell", "repair-spooler"] },
+  { id: "everyday", name: "Everyday", icon: "wb_sunny", tools: ["repair-swap", "notepad", "clipboard", "screenshot", "focus-mode", "keep-awake", "time-tracker"] },
+  // Converters are listed under the category the util catalog gives them.
+  { id: "convert", name: "Convert", icon: "swap_horiz", tools: null },
+];
+const NAV_PINS = 6;
+
+/** The rows of one section: tool ids and "#Heading" strings. A tool that no
+ *  section names lands under Other in Home, so nothing becomes unreachable. */
+function navRows(section) {
+  if (section.tools) {
+    const rows = section.tools.filter((id) => id.startsWith("#") || toolById(id) || PLACES.some((place) => place.id === id));
+    if (section.id !== "home") return rows;
+    const named = new Set(NAV_SECTIONS.flatMap((x) => x.tools || []));
+    const loose = TOOLS.filter((tool) => !tool.cat && !named.has(tool.id)).map((tool) => tool.id);
+    return loose.length ? [...rows, "#Other", ...loose] : rows;
+  }
+  const rows = [];
+  let heading = "";
+  for (const tool of TOOLS.filter((x) => x.cat)) {
+    if (tool.cat !== heading) { heading = tool.cat; rows.push(`#${heading}`); }
+    rows.push(tool.id);
+  }
+  return rows;
+}
+
+function navSectionOf(id) {
+  if (!id) return null;
+  return NAV_SECTIONS.find((section) => navRows(section).includes(id)) || null;
+}
+
+/** What is on screen, as a row id: a tool, Home ("overview") or Settings. */
+function navCurrent() {
+  if (state.activeView === "overview" || state.activeView === "settings") return state.activeView;
+  return activeTool()?.id || "";
+}
+
+function mountNav() {
+  if (PROJECTS_WINDOW || !el.nav) return;
+  el.nav.hidden = false;
+  document.documentElement.classList.add("has-nav");
+  if (!NAV_SECTIONS.some((section) => section.id === state.navSection)) state.navSection = "home";
+  el.nav.onclick = (event) => {
+    const section = event.target.closest("[data-nav-section]");
+    if (section) {
+      const id = section.dataset.navSection;
+      if (id === state.navSection) state.navOpen = !state.navOpen;
+      else { state.navSection = id; state.navOpen = true; }
+      savePrefs();
+      return renderNav();
+    }
+    const go = event.target.closest("[data-nav-tool]");
+    if (go) return openTool(go.dataset.navTool);
+  };
+  renderNav();
+}
+
+let navLastCurrent = null;
+function renderNav() {
+  if (PROJECTS_WINDOW || !el.nav || el.nav.hidden) return;
+  const current = navCurrent();
+  // Opening a tool from search or a pin moves the list to that tool's section.
+  if (current !== navLastCurrent) {
+    navLastCurrent = current;
+    const owner = navSectionOf(current);
+    if (owner) state.navSection = owner.id;
+  }
+  const holder = navSectionOf(current)?.id;
+  const rail = NAV_SECTIONS.map((section) => {
+    const on = section.id === state.navSection;
+    const label = section.short || section.name;
+    return `<button type="button" class="nav-section${on ? " on" : ""}${section.id === holder ? " here" : ""}" data-nav-section="${section.id}"
+      title="${esc(section.name)}" aria-pressed="${on}">${icon(section.icon)}<span>${esc(label)}</span></button>`;
+  }).join("");
+  const pins = state.toolPins.map(toolById).filter(Boolean).slice(0, NAV_PINS).map((tool, index) =>
+    `<button type="button" class="nav-pin${tool.id === current ? " on" : ""}" data-nav-tool="${esc(tool.id)}"
+      title="${esc(tool.name)}${index < 9 ? ` · Ctrl+${index + 1}` : ""}" aria-label="${esc(tool.name)}">${icon(tool.icon)}</button>`).join("");
+  const section = NAV_SECTIONS.find((x) => x.id === state.navSection) || NAV_SECTIONS[0];
+  // Home also lists every pinned tool. They are added here rather than in
+  // navRows, so a pinned tool still belongs to its own section.
+  const pinned = section.id === "home" ? state.toolPins.filter((id) => toolById(id)) : [];
+  const rows = [...navRows(section), ...(pinned.length ? ["#Pinned", ...pinned] : [])];
+  const count = rows.filter((row) => !row.startsWith("#")).length;
+  const list = rows.map((row) => {
+    if (row.startsWith("#")) return `<div class="nav-head">${esc(row.slice(1))}</div>`;
+    const target = toolById(row) || PLACES.find((place) => place.id === row);
+    const name = row === "overview" ? "Overview" : target.name;
+    const on = row === current;
+    return `<button type="button" class="nav-item${on ? " on" : ""}" data-nav-tool="${esc(row)}" aria-current="${on ? "page" : "false"}">${icon(target.icon)}<span>${esc(name)}</span></button>`;
+  }).join("");
+  el.nav.innerHTML = `<div class="nav-rail">${rail}${pins ? `<i class="nav-rule"></i><small class="nav-label">Pins</small>${pins}` : ""}<span class="nav-gap"></span>
+    <button type="button" class="nav-section${current === "settings" ? " on" : ""}" data-nav-tool="settings" title="Settings">${icon("settings")}<span>Settings</span></button></div>
+    ${state.navOpen ? `<div class="nav-list" aria-label="${esc(section.name)}"><header><strong>${esc(section.name)}</strong><small>${count} ${count === 1 ? "tool" : "tools"}</small></header>${list}</div>` : ""}`;
+  document.documentElement.classList.toggle("nav-list-open", state.navOpen);
+}
+
 /* --------------------------------------------------------------- the dock
 
    Pins live in the status bar and nowhere else, so nothing in the window
@@ -6742,6 +6859,7 @@ function renderPins() {
   applyPinsPlacement(Boolean(dock));
   renderPinsPop();
   syncToolHeads();
+  renderNav();
 }
 
 /** The dock is one element wherever it lives: it is moved between the status
@@ -6807,10 +6925,28 @@ function syncToolHeads() {
     button.classList.toggle("on", pinned);
     button.setAttribute("aria-pressed", String(pinned));
     button.title = pinned
-      ? `Unpin ${tool.name} from the status bar`
-      : `Keep ${tool.name} in the status bar`;
+      ? `Unpin ${tool.name} from the rail`
+      : `Keep ${tool.name} in the rail on the left`;
     button.innerHTML = `${icon("push_pin")}${
-      pinned ? (index < 9 ? `Pinned \u00b7 Ctrl+${index + 1}` : "Pinned") : "Pin to dock"}`;
+      pinned ? (index < 9 ? `Pinned \u00b7 Ctrl+${index + 1}` : "Pinned") : "Pin"}`;
+  }
+  // Section \u203a Tool, in every header the main window draws.
+  if (!PROJECTS_WINDOW) {
+    for (const head of document.querySelectorAll(".tool-head")) {
+      const id = head.querySelector("[data-pin-tool]")?.dataset.pinTool
+        || head.querySelector("[data-win-pin]")?.dataset.winPin
+        || head.querySelector("[data-popout-tool]")?.dataset.popoutTool;
+      const title = head.querySelector(".tool-title");
+      if (!id || !title) continue;
+      const section = navSectionOf(id);
+      let crumb = title.querySelector(".tool-crumb");
+      if (!section) { crumb?.remove(); continue; }
+      if (!crumb) { crumb = document.createElement("span"); crumb.className = "tool-crumb"; title.prepend(crumb); }
+      if (crumb.dataset.section !== section.id) {
+        crumb.dataset.section = section.id;
+        crumb.innerHTML = `${esc(section.name)}<i aria-hidden="true">\u203a</i>`;
+      }
+    }
   }
   for (const button of document.querySelectorAll(".tool-popout[data-popout-tool]")) {
     const tool = toolById(button.dataset.popoutTool);
@@ -9212,6 +9348,8 @@ async function wireToolPopoutEvents() {
  *  escaping, the same icons and the same render batch, so a tool can never
  *  paint outside the frame or invent a second way to draw an icon. */
 window.wintShell = {
+  /** The section a tool is listed under, for "Section › Tool" headers. */
+  sectionName: (id) => (PROJECTS_WINDOW ? "" : navSectionOf(id)?.name || ""),
   icon,
   esc,
   markDirty,

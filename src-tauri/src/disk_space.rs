@@ -75,59 +75,48 @@ pub fn drives() -> Result<Vec<Drive>, String> {
 }
 
 fn folder_size(path: &Path, skipped: &mut u64) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        *skipped += 1;
-        return 0;
-    };
-    entries.flatten().fold(0u64, |total, entry| {
-        if entry
-            .file_type()
-            .map(|kind| kind.is_symlink())
-            .unwrap_or(true)
-        {
-            return total;
-        }
-        let Ok(meta) = entry.metadata() else {
-            *skipped += 1;
-            return total;
-        };
-        total.saturating_add(if meta.is_dir() {
-            folder_size(&entry.path(), skipped)
-        } else {
-            meta.len()
-        })
-    })
+    folder_size_while(path, skipped, &|| true)
 }
 
+/// The bytes under `path`, walked with a list of folders still to read rather
+/// than by recursion. A thread's stack is a fixed size and running out of it
+/// is not a panic that can be caught: it ends the whole process. Folder trees
+/// nest as deep as anyone lets them (node_modules inside node_modules, build
+/// output copied into itself), so the depth must not cost stack.
 fn folder_size_while(path: &Path, skipped: &mut u64, active: &dyn Fn() -> bool) -> u64 {
-    if !active() {
-        return 0;
-    }
-    let Ok(entries) = std::fs::read_dir(path) else {
-        *skipped += 1;
-        return 0;
-    };
     let mut total = 0u64;
-    for entry in entries.flatten() {
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(folder) = pending.pop() {
         if !active() {
             return total;
         }
-        if entry
-            .file_type()
-            .map(|kind| kind.is_symlink())
-            .unwrap_or(true)
-        {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
             *skipped += 1;
             continue;
         };
-        total = total.saturating_add(if meta.is_dir() {
-            folder_size_while(&entry.path(), skipped, active)
-        } else {
-            meta.len()
-        });
+        for entry in entries.flatten() {
+            if !active() {
+                return total;
+            }
+            // Links and junctions point at space counted somewhere else, or
+            // back up the tree into a loop.
+            if entry
+                .file_type()
+                .map(|kind| kind.is_symlink())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                *skipped += 1;
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
     }
     total
 }
@@ -191,13 +180,23 @@ pub fn scan(raw_path: String) -> Result<SpaceScan, String> {
     })
 }
 
+/// One measured entry, with how far the scan has got: `measured` of `total`
+/// top-level entries are done, and `skipped` areas could not be read while
+/// measuring this one.
+pub struct Progress {
+    pub item: SpaceItem,
+    pub skipped: u64,
+    pub measured: usize,
+    pub total: usize,
+}
+
 pub fn scan_stream<F, A>(
     raw_path: String,
     mut item_ready: F,
     active: A,
 ) -> Result<SpaceScan, String>
 where
-    F: FnMut(SpaceItem),
+    F: FnMut(Progress),
     A: Fn() -> bool + Send + Sync + 'static,
 {
     let path = PathBuf::from(&raw_path);
@@ -221,6 +220,7 @@ where
             }
         })
         .collect();
+    let total = jobs.len();
     let jobs = Arc::new(Mutex::new(jobs));
     let active = Arc::new(active);
     let (send, receive) = mpsc::channel();
@@ -263,10 +263,16 @@ where
     }
     drop(send);
     let mut children = Vec::new();
-    for (item, missed) in receive {
+    for (index, (item, missed)) in receive.into_iter().enumerate() {
         skipped += missed;
+        let measured = index + 1;
         if let Some(item) = item {
-            item_ready(item.clone());
+            item_ready(Progress {
+                item: item.clone(),
+                skipped: missed,
+                measured,
+                total,
+            });
             children.push(item);
         }
     }

@@ -167,6 +167,43 @@
     report("unhandled rejection", describe(event.reason));
   });
 
+  // The page's pulse. The native watchdog can only see the thread that draws
+  // the window frame, and that thread stays healthy while a page is stuck in
+  // its own script - the window moves and repaints, and nothing inside it
+  // answers a click. So the page says once a second that its event loop is
+  // still turning, and Rust writes down a visible page that goes quiet.
+  // Long tasks ride along on the next pulse: a page that froze for two
+  // seconds and came back is the same fault, caught before it got worse.
+  let busiest = 0;
+  let busy = 0;
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        busiest = Math.max(busiest, entry.duration);
+        busy += entry.duration;
+      }
+    }).observe({ type: "longtask", buffered: false });
+  } catch { /* no long-task timing in this engine: the pulse alone still works */ }
+  const pulse = () => {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) return;
+    const visible = !document.hidden;
+    const busiestMs = Math.round(busiest);
+    const busyMs = Math.round(busy);
+    busiest = 0;
+    busy = 0;
+    invoke("page_pulse", { page: where(), visible, busiestMs, busyMs }).catch(() => {});
+  };
+  // A hidden page is throttled by the engine and is not expected to pulse; it
+  // says so once as it goes, and pulses again the moment it is back.
+  setInterval(() => { if (!document.hidden) pulse(); }, 1000);
+  document.addEventListener("visibilitychange", pulse);
+  // Leaving the page - a reload, or a webview sent to a site that carries no
+  // pulse of its own - must not read as the page going quiet.
+  window.addEventListener("pagehide", () => {
+    window.__TAURI__?.core?.invoke?.("page_pulse", { page: where(), visible: false, busiestMs: 0, busyMs: 0 }).catch(() => {});
+  });
+
   // Explicit reporting, for code that catches its own errors and would
   // otherwise swallow them — `recoverView` in the torrent window being the
   // case this was written for.

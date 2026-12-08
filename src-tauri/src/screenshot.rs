@@ -462,9 +462,9 @@ fn open_editor(app: &AppHandle, png: Vec<u8>, shot: &Shot) -> Result<(), String>
         if light { "light" } else { "dark" }
     );
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(page.into()))
         .title("Screenshot")

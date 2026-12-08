@@ -127,7 +127,7 @@
 
   const catalogEntry = () => {
     if (id === "ports") {
-      return { id: "ports", name: "Process Explorer", icon: "lan", hint: "ports, PIDs, what is holding :3000, and kill" };
+      return { id: "ports", name: "Processes and ports", icon: "lan", hint: "ports, PIDs, what is holding :3000, and kill" };
     }
     if (id === "dns") {
       return { id: "dns", name: "DNS", icon: "dns", hint: "resolve a name, compare resolvers, see who really answers" };
@@ -145,7 +145,7 @@
       return { id: "explorer", name: "Files", icon: "folder_open", hint: "browse a folder and filter it by type in one click" };
     }
     if (id === "disk-space") {
-      return { id: "disk-space", name: "Disk Space Usage", icon: "hard_drive", hint: "see what fills a drive and drill into every folder" };
+      return { id: "disk-space", name: "Disk space", icon: "hard_drive", hint: "see what fills a drive and drill into every folder" };
     }
     if (id === "github") {
       return { id: "github", name: "GitHub", icon: "merge", hint: "inbox, pull requests, issues, Actions and repositories" };
@@ -533,7 +533,7 @@
       <header class="tool-head">
         <span class="tool-plate">${icon("lan")}</span>
         <span class="tool-title">
-          <strong>Process Explorer</strong>
+          <strong>Processes and ports</strong>
           <small>listening ports and what is holding them</small>
         </span>
         <button class="btn" type="button" data-ports-refresh title="Read the process table again">${icon("refresh")}Refresh</button>

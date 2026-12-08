@@ -179,7 +179,7 @@ pub async fn search_prepare(app: AppHandle) -> Result<(), String> {
         .skip_taskbar(true)
         .visible(false)
         .center()
-        .background_color(tauri::webview::Color(12, 13, 17, 255))
+        .background_color(tauri::webview::Color(18, 18, 17, 255))
         .initialization_script(theme_script("dark"))
         .build()
         .map(|_| ())
@@ -241,9 +241,9 @@ pub async fn search_show(
     }
     let light = theme.as_deref() == Some("light");
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     let page = format!("search.html?theme={}", if light { "light" } else { "dark" });
     let init_theme = theme_script(if light { "light" } else { "dark" });
@@ -299,9 +299,9 @@ pub async fn clipboard_picker_prepare(app: AppHandle, theme: Option<String>) -> 
         if light { "light" } else { "dark" }
     );
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     off_thread(move || {
         WebviewWindowBuilder::new(&app, CLIPBOARD_LABEL, WebviewUrl::App(page.into()))
@@ -400,7 +400,7 @@ pub(crate) fn browser_ask_open(app: &AppHandle, url: &str) -> Result<(), String>
         .skip_taskbar(true)
         .visible(false)
         .center()
-        .background_color(tauri::webview::Color(12, 13, 17, 255))
+        .background_color(tauri::webview::Color(18, 18, 17, 255))
         .build()
         .map_err(|e| format!("Could not open the browser chooser: {e}"))?;
     }
@@ -541,9 +541,9 @@ pub async fn changelog_show(app: AppHandle, theme: Option<String>) -> Result<(),
     }
     let light = theme.as_deref() == Some("light");
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     let page = format!(
         "changelog.html?theme={}",
@@ -608,9 +608,9 @@ pub async fn maturity_show(
         return focus_search_window(&window);
     }
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     let page = format!(
         "maturity.html?stage={}&theme={}",
@@ -693,9 +693,9 @@ pub async fn feedback_show(
     }
 
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     let page_url = format!(
         "feedback.html?theme={}&area={}&page={}",
@@ -781,9 +781,9 @@ pub async fn calendar_show(
         return focus_search_window(&window);
     }
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     let page = format!(
         "calendar.html?theme={}",
@@ -1041,9 +1041,9 @@ fn preferred_language(app: &AppHandle) -> Option<String> {
 
 fn embedded_background(light: bool) -> tauri::webview::Color {
     if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     }
 }
 
@@ -1391,9 +1391,9 @@ pub async fn tool_popout(
     };
     // Match --bg in styles.css so the frame never flashes the wrong scheme.
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     // Stamp the theme onto <html> before any stylesheet paints — otherwise the
     // bundled dark default shows for a frame even when the opener asked for light.

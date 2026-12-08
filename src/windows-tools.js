@@ -7,37 +7,37 @@
     { id: "security-audit", name: "PC Detective", icon: "shield", hint: "an agent sweeps what starts, runs and listens, works out where anything odd came from, and fixes what you approve", keywords: "custom question ask your own words free text prompt anything what is this why is this happening look into investigate this for me detective pc detective inspector inspect inspection investigator investigation investigate detect detection sleuth examiner examine diagnose diagnosis forensics security sweep audit scan scanner check checkup health inspection review posture hardening malware virus spyware adware trojan worm rootkit keylogger stealer miner ransomware infection infected compromised hacked breach intrusion attack backdoor startup autostart autorun autoruns startup programs run key runonce registry scheduled task tasks schtasks services winlogon ifeo wmi subscription persistence running processes process unsigned signature signed publisher certificate authenticode browser extension extensions chrome edge firefox addon add-on plugin installed software programs apps uninstall version outdated end of life remote access rdp remote desktop winrm ssh vnc firewall port listening exposed defender antivirus av real-time protection definitions exclusions threat history quarantine where did this come from origin provenance trace download downloaded zone identifier prefetch event log forensics forensic incident response ir threat hunting hunt suspicious unknown program strange weird why is my pc slow popups ads something running i did not install investigate fix remediate disable kill stop end process remove entry quarantine undo agent ai claude codex gemini copilot cursor administrator elevated powershell stall stalls freeze freezes stutter mouse lag dpc driver latency diagnose stalls" },
     { id: "help", name: "Help", icon: "help", hint: "project commands, application commands, and available tools", keywords: "help guide guides docs documentation manual readme ? about faq how to getting started what can commands run terminal pull code explorer tools shortcuts keyboard hotkeys" },
     { id: "cli", name: "CLI", icon: "terminal", hint: "use every headless WinT command from any terminal", keywords: "cli command line commandline terminal console shell powershell pwsh cmd bash headless script scripting automation arguments flags json output scan git dns ports help docs wint exe" },
-    { id: "events", name: "Event Log Streamer", icon: "receipt_long", hint: "filter Windows events as they arrive", keywords: "event events viewer eventvwr log logs evtx application system security setup errors warnings critical crash audit login source id level filter regex stream live follow windows log" },
+    { id: "events", name: "Event log", icon: "receipt_long", hint: "filter Windows events as they arrive", keywords: "event events viewer eventvwr log logs evtx application system security setup errors warnings critical crash audit login source id level filter regex stream live follow windows log" },
     { id: "registry", name: "Registry", icon: "database", hint: "browse and carefully edit registry values", keywords: "registry regedit reg hive hkey hkcu hklm hkcr hkey_current_user hkey keys value values dword qword string expand binary edit browse search environment run startup uninstall" },
-    { id: "system", name: "System", icon: "tune", hint: "audit PATH and environment variables", keywords: "system path %path% environment variable variables env envvar user machine system-wide missing broken duplicate order folders directories not recognized command not found diagnostics audit" },
-    { id: "log-tail", name: "Log Tail", icon: "subject", hint: "follow the newest lines in any local log file", keywords: "log tail logs follow file live stream watch monitor grep filter search lines output text last newest realtime" },
-    { id: "lock-inspector", name: "Lock Inspector", icon: "lock_open", hint: "find processes holding a file or folder", keywords: "lock locked file folder handle handles process who holds using delete remove rename move in use cannot access being used by another sharing violation access denied unlock close restart manager" },
+    { id: "system", name: "PATH and environment", icon: "tune", hint: "audit PATH and environment variables", keywords: "system path %path% environment variable variables env envvar user machine system-wide missing broken duplicate order folders directories not recognized command not found diagnostics audit" },
+    { id: "log-tail", name: "Log tail", icon: "subject", hint: "follow the newest lines in any local log file", keywords: "log tail logs follow file live stream watch monitor grep filter search lines output text last newest realtime" },
+    { id: "lock-inspector", name: "Lock inspector", icon: "lock_open", hint: "find processes holding a file or folder", keywords: "lock locked file folder handle handles process who holds using delete remove rename move in use cannot access being used by another sharing violation access denied unlock close restart manager" },
     { id: "notepad", name: "Notepad", icon: "edit_note", hint: "plain text notes in tabs down the side, saved as you type", keywords: "notepad note notes text plain text txt scratch scratchpad jot write writing memo memos draft editor edit type paste quick note sticky tabs autosave save open file" },
-    { id: "clipboard", name: "Clipboard History", icon: "content_paste", hint: "everything you copy, recorded from startup — search, pin, restore, forget", keywords: "clipboard clip clips history copied copy cut paste buffer text links urls code snippets search restore pin forget clear earlier" },
+    { id: "clipboard", name: "Clipboard history", icon: "content_paste", hint: "everything you copy, recorded from startup — search, pin, restore, forget", keywords: "clipboard clip clips history copied copy cut paste buffer text links urls code snippets search restore pin forget clear earlier" },
     { id: "screenshot", name: "Screenshot", icon: "screenshot_region", hint: "one shortcut, drag over part of the screen, and it is on the clipboard - or open it to crop, add arrows, circles, highlights and text", keywords: "screenshot screen shot capture snip snipping tool snip and sketch print screen prtscn printscreen grab region area select selection crop clipboard copy paste image picture png annotate annotation markup mark up arrow circle ellipse highlight highlighter marker text label editor edit draw greenshot sharex lightshot snagit" },
     { id: "stall-watch", name: "Input Stall Watch", icon: "mouse", hint: "catch the moments the mouse or the whole PC freezes, and see what caused them", keywords: "mouse freeze freezes frozen stutter stutters lag laggy hitch hiccup slow pointer cursor jumps jumping sticks sticky input stall stalls latency dpc interrupt isr driver latencymon diagnose diagnostics monitor watch background paging hard faults cpu spike wireless receiver usb power saving hook" },
     { id: "focus-mode", name: "Focus mode", icon: "shield_lock", hint: "one press or shortcut hides the windows you choose - gone from the taskbar, not just minimized - and the next brings them back", keywords: "focus mode panic boss key hide windows hidden taskbar alt tab privacy distraction distractions screen share sharing presentation quick hide stealth chrome discord youtube games" },
-    { id: "keep-awake", name: "Keep Awake", icon: "coffee", hint: "keep Windows and the display awake for as long as you need", keywords: "keep awake stay awake sleep no sleep power display screen monitor timeout screensaver lock idle prevent caffeine caffeinate insomnia presentation meeting build download transfer render chat presence away status active green jiggle nudge mouse mover pointer idle timer stay active schedule scheduled hours weekdays weekends working hours 9 to 5 automatic recurring daily" },
+    { id: "keep-awake", name: "Keep awake", icon: "coffee", hint: "keep Windows and the display awake for as long as you need", keywords: "keep awake stay awake sleep no sleep power display screen monitor timeout screensaver lock idle prevent caffeine caffeinate insomnia presentation meeting build download transfer render chat presence away status active green jiggle nudge mouse mover pointer idle timer stay active schedule scheduled hours weekdays weekends working hours 9 to 5 automatic recurring daily" },
     { id: "health", name: "App health", icon: "monitor_heart", hint: "what WinT itself was doing when it stopped answering - freezes, slow calls and panics, as they happen", keywords: "health diagnostics diagnose debug log logs logging freeze froze frozen hang hung hangs unresponsive not responding stuck stall stalls lag slow sluggish spinning beachball crash crashed crashing exception panic error stack trace backtrace watchdog heartbeat main thread ui thread blocked deadlock performance profiling timing what happened why did it freeze report bug troubleshoot troubleshooting zip send logs crash logs crash report support developer collect" },
     { id: "startup", name: "Startup and tray", icon: "rocket_launch", hint: "what starts with Windows and what sits in the tray - where each icon comes from, and the switch that stops it coming back", keywords: "startup start up autostart auto start autorun auto-run autoruns boot login logon sign in run key runonce registry hkcu hklm startup folder shell:startup task manager msconfig startup apps startup programs launch on login slow boot slow startup boot time disable enable turn off stop prevent block remove delete tray system tray notification area notification icons hidden icons overflow chevron icon icons background app apps background programs running silently what is this program where did it come from origin trace who started it discord steam onedrive teams spotify nordvpn greenshot docker updater helper agent daemon bloat bloatware" },
-    { id: "sidebar", name: "Docked Sidebar", icon: "dock_to_right", hint: "a rail docked to the edge of the screen that Windows reserves room for, with the real taskbar out of the way", keywords: "sidebar side bar rail dock docked appbar app bar taskbar task bar replacement replace edge left right screen edge reserve work area maximize maximized under behind overlap always on top topmost launcher launch bar shortcuts autohide auto-hide auto hide hidden explorer shell desktop" },
+    { id: "sidebar", name: "Docked sidebar", icon: "dock_to_right", hint: "a rail docked to the edge of the screen that Windows reserves room for, with the real taskbar out of the way", keywords: "sidebar side bar rail dock docked appbar app bar taskbar task bar replacement replace edge left right screen edge reserve work area maximize maximized under behind overlap always on top topmost launcher launch bar shortcuts autohide auto-hide auto hide hidden explorer shell desktop" },
     { id: "torrents", name: "Torrents", icon: "download", hint: "magnet links and .torrent files, downloaded by an engine that runs in its own process so a stalled tracker can never freeze WinT", keywords: "torrent torrents bittorrent bit torrent magnet magnet link .torrent torrent file download downloads downloading seed seeding seeder leech leecher peer peers swarm tracker trackers dht announce piece pieces hash check rehash ratio upload uploading share sharing p2p peer to peer client qbittorrent utorrent transmission deluge rtorrent rqbit libtorrent iso linux distro ubuntu debian archive queue priority limit throttle speed limit bandwidth cap pause resume stop start remove delete files folder save location eta progress" },
-    { id: "speed-test", name: "Speed Test", icon: "network_check", hint: "what the line can actually carry, what this PC is using of it right now, and whether it stays responsive when it is full", keywords: "speed test speedtest internet speed connection bandwidth throughput mbps mb/s megabit download upload up down latency ping round trip rtt jitter lag laggy slow internet slow wifi slow connection is my internet slow how fast is my internet measure benchmark check test line link isp provider contract gigabit fiber fibre dsl cable 5g router modem bufferbloat buffer bloat congestion saturated full line video call zoom teams stutter game ping spike network usage monitor meter live traffic adapter nic who is using my bandwidth what is using my internet" },
-    { id: "browser", name: "Link Router", icon: "alt_route", hint: "WinT takes every link Windows opens and sends it to the browser and profile you chose for that site — and asks when the site is new", keywords: "browser browsers default browser web browser link links url urls http https open with route router routing rule rules redirect send site domain host subdomain profile profiles chrome google chrome edge microsoft edge msedge firefox mozilla brave vivaldi opera librewolf waterfox zen floorp thorium chromium work profile personal profile second profile account accounts separate profile switch switcher choose picker ask prompt which browser default apps set default make default association associations urlassociations startmenuinternet userchoice registry teams slack outlook email link opens in wrong browser always opens wrong browser keep work and personal separate incognito"  },
-    { id: "disk-check", name: "Disk Check", icon: "hard_drive", hint: "runs Windows' own chkdsk and turns its one rewritten console line into stages, a percentage and a verdict", keywords: "chkdsk check disk checkdisk disk check scandisk scan disk drive volume ntfs fat32 exfat file system filesystem corruption corrupt errors bad sector sectors bad blocks repair fix fsck integrity verify verification health smart failing drive dying disk cannot read file unreadable crc error data error cyclic redundancy chkdsk /scan /f /r /spotfix online scan spot fix index security descriptors usn journal orphan file records volume bitmap c: d: e: hard drive ssd hdd partition" },
-    { id: "time-tracker", name: "Active Window Time Tracker", icon: "schedule", hint: "local time by application and window title", keywords: "time tracker tracking activity active window title productivity apps applications usage screen time hours focus idle away log history what did i do local private" },
+    { id: "speed-test", name: "Speed test", icon: "network_check", hint: "what the line can actually carry, what this PC is using of it right now, and whether it stays responsive when it is full", keywords: "speed test speedtest internet speed connection bandwidth throughput mbps mb/s megabit download upload up down latency ping round trip rtt jitter lag laggy slow internet slow wifi slow connection is my internet slow how fast is my internet measure benchmark check test line link isp provider contract gigabit fiber fibre dsl cable 5g router modem bufferbloat buffer bloat congestion saturated full line video call zoom teams stutter game ping spike network usage monitor meter live traffic adapter nic who is using my bandwidth what is using my internet" },
+    { id: "browser", name: "Link router", icon: "alt_route", hint: "WinT takes every link Windows opens and sends it to the browser and profile you chose for that site — and asks when the site is new", keywords: "browser browsers default browser web browser link links url urls http https open with route router routing rule rules redirect send site domain host subdomain profile profiles chrome google chrome edge microsoft edge msedge firefox mozilla brave vivaldi opera librewolf waterfox zen floorp thorium chromium work profile personal profile second profile account accounts separate profile switch switcher choose picker ask prompt which browser default apps set default make default association associations urlassociations startmenuinternet userchoice registry teams slack outlook email link opens in wrong browser always opens wrong browser keep work and personal separate incognito"  },
+    { id: "disk-check", name: "Disk check", icon: "hard_drive", hint: "runs Windows' own chkdsk and turns its one rewritten console line into stages, a percentage and a verdict", keywords: "chkdsk check disk checkdisk disk check scandisk scan disk drive volume ntfs fat32 exfat file system filesystem corruption corrupt errors bad sector sectors bad blocks repair fix fsck integrity verify verification health smart failing drive dying disk cannot read file unreadable crc error data error cyclic redundancy chkdsk /scan /f /r /spotfix online scan spot fix index security descriptors usn journal orphan file records volume bitmap c: d: e: hard drive ssd hdd partition" },
+    { id: "time-tracker", name: "Time tracker", icon: "schedule", hint: "local time by application and window title", keywords: "time tracker tracking activity active window title productivity apps applications usage screen time hours focus idle away log history what did i do local private" },
   ];
   const repairTools = [
-    ["audio", "Audio Subsystem Bouncer", "graphic_eq", "Restarts Windows Audio and its endpoint builder.", "Restart audio"],
-    ["swap", "Sound Device Switcher", "swap_calls", "Pick the default playback or recording device, set its volume and mute it.", "Set default"],
-    ["gpu", "GPU & Display Driver Reset", "monitor", "Signals the display driver reset shortcut. The screen may blank.", "Reset display"],
-    ["bounds", "Window Bounds Recalibrator", "picture_in_picture", "Finds windows stranded off every screen - or with only a sliver left on one - and moves the chosen one back into view.", "Inspect windows"],
-    ["net", "Full Network Stack Purge", "cleaning_services", "Flushes DNS, resets Winsock and ARP, then renews DHCP.", "Purge network"],
-    ["wifi", "Wi-Fi & Internet Reset", "wifi", "Asks for administrator once, then bounces the chosen connection, flushes DNS and ARP, renews the DHCP lease, and reports which resolver still answers.", "Choose connection"],
-    ["radio", "Adapter & Bluetooth Power-Cycler", "wifi_tethering", "Lists network adapters and Bluetooth devices, then restarts only the selected one.", "Choose device"],
-    ["usb", "USB Hub Re-enumerator", "usb", "Lists present USB devices and asks Plug and Play to restart the selected device.", "Choose USB device"],
-    ["shell", "Clean Shell & Cache Purger", "desktop_windows", "Restarts Explorer, removes icon and thumbnail caches, and pulls every stranded window back onto a screen.", "Restart shell"],
-    ["spooler", "Print Spooler Jam Clearer", "print", "Stops the spooler, removes queued jobs, and starts it again.", "Clear print queue"],
+    ["audio", "Restart audio", "graphic_eq", "Restarts Windows Audio and its endpoint builder.", "Restart audio"],
+    ["swap", "Sound", "swap_calls", "Pick the default playback or recording device, set its volume and mute it.", "Set default"],
+    ["gpu", "Reset GPU and display", "monitor", "Signals the display driver reset shortcut. The screen may blank.", "Reset display"],
+    ["bounds", "Recover off-screen windows", "picture_in_picture", "Finds windows stranded off every screen - or with only a sliver left on one - and moves the chosen one back into view.", "Inspect windows"],
+    ["net", "Reset network stack", "cleaning_services", "Flushes DNS, resets Winsock and ARP, then renews DHCP.", "Purge network"],
+    ["wifi", "Reset Wi-Fi", "wifi", "Asks for administrator once, then bounces the chosen connection, flushes DNS and ARP, renews the DHCP lease, and reports which resolver still answers.", "Choose connection"],
+    ["radio", "Power-cycle adapters", "wifi_tethering", "Lists network adapters and Bluetooth devices, then restarts only the selected one.", "Choose device"],
+    ["usb", "Re-detect USB", "usb", "Lists present USB devices and asks Plug and Play to restart the selected device.", "Choose USB device"],
+    ["shell", "Clear shell cache", "desktop_windows", "Restarts Explorer, removes icon and thumbnail caches, and pulls every stranded window back onto a screen.", "Restart shell"],
+    ["spooler", "Clear print queue", "print", "Stops the spooler, removes queued jobs, and starts it again.", "Clear print queue"],
   ];
   /** What each repair answers to besides its name - mostly the symptom that
    *  sends you looking for it, since nobody searches for "bouncer". */
@@ -259,8 +259,9 @@
   }
 
   function contextActions(tool) {
-    if (tool.id === "repair-audio") return `<div class="win-context-actions"><button class="btn" data-related-tool="repair-swap">${icon("swap_calls")}Sound Device Switcher</button><i></i><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
-    if (tool.id === "repair-swap") return `<div class="win-context-actions"><button class="btn" data-related-tool="repair-audio">${icon("graphic_eq")}Audio Subsystem Bouncer</button><i></i><button class="btn" data-win-refresh>${icon("refresh")}Reload devices</button></div>`;
+    if (tool.id === "repair-audio") return `<div class="win-context-actions"><button class="btn" data-related-tool="repair-swap">${icon("swap_calls")}Sound</button><i></i><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
+    // Sound carries its own footer: test sound, restart audio, Windows settings.
+    if (tool.id === "repair-swap") return "";
     if (tool.repairId) return `<div class="win-context-actions"><span>Available targets and current state</span><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
     return "";
   }
@@ -274,7 +275,7 @@
     }
     const pinned = window.wintShell?.isToolPinned?.(tool.id) || false;
     const popped = window.wintShell?.isToolPopped?.(tool.id) || false;
-    return `<header class="tool-head"><button class="btn back tool-back" type="button" data-close-win title="Back to the overview">${icon("arrow_back")}Back</button><span class="tool-plate">${icon(tool.icon)}</span><span class="tool-title"><strong>${esc(tool.name)}</strong><small>${esc(tool.hint)}</small></span>${window.wintMaturity?.badge(tool.id) ?? ""}<button class="tool-popout${popped ? " on" : ""}" data-popout-tool="${esc(tool.id)}">${icon("open_in_new")}${popped ? "Show window" : "Pop out"}</button><button class="tool-pin${pinned ? " on" : ""}" data-win-pin="${esc(tool.id)}">${icon("push_pin")}${pinned ? "Pinned" : "Pin"}</button><button class="tool-close" data-close-win title="Back to overview">${icon("close")}</button></header><div class="win-tool-body">${contextActions(tool)}${body}</div>`;
+    return `<header class="tool-head"><button class="btn back tool-back" type="button" data-close-win title="Back to the overview">${icon("arrow_back")}Back</button><span class="tool-plate">${icon(tool.icon)}</span><span class="tool-title">${window.wintShell?.sectionName?.(tool.id) ? `<span class="tool-crumb" data-section="">${esc(window.wintShell.sectionName(tool.id))}<i aria-hidden="true">›</i></span>` : ""}<strong>${esc(tool.name)}</strong><small>${esc(tool.hint)}</small></span>${window.wintMaturity?.badge(tool.id) ?? ""}<button class="tool-popout${popped ? " on" : ""}" data-popout-tool="${esc(tool.id)}">${icon("open_in_new")}${popped ? "Show window" : "Pop out"}</button><button class="tool-pin${pinned ? " on" : ""}" data-win-pin="${esc(tool.id)}">${icon("push_pin")}${pinned ? "Pinned" : "Pin"}</button><button class="tool-close" data-close-win title="Back to overview">${icon("close")}</button></header><div class="win-tool-body">${contextActions(tool)}${body}</div>`;
   }
   function status(message, tone = "") {
     const node = host?.querySelector("[data-win-status]");
@@ -637,7 +638,7 @@
     const slots = (edit) => shotState.slots.filter((slot) => slot.edit === edit).map(slotRow).join("") || '<div class="shot-unbound">Loading shortcuts…</div>';
     const usesPrintScreen = shotState.slots.some((slot) => String(slot.binding || "").split("+").includes("PrintScreen"));
     host.innerHTML = header(tool, `<style>
-      .shot-page{max-width:760px;margin:0 auto;padding:28px 24px;display:grid;gap:14px}
+      .shot-page{max-width:760px;margin:0;padding:28px 24px;display:grid;gap:14px}
       .shot-card{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg1)}
       .shot-card>.ms{font-size:28px;color:var(--accent);grid-row:span 2}
       .shot-card strong{display:block;font-size:14px;margin-bottom:4px}
@@ -954,11 +955,11 @@
     const byId=(id)=>catalog.find((item)=>item.id===id);
     const useful=[
       byId('time-tracker'),byId('clipboard'),
-      {id:'disk-space',name:'Disk Space Usage',icon:'hard_drive',hint:'see what fills a drive and drill into folders'},
+      {id:'disk-space',name:'Disk space',icon:'hard_drive',hint:'see what fills a drive and drill into folders'},
       {id:'path-ping',name:'Path Ping',icon:'route',hint:'find latency and packet loss at every hop'},
     ].filter(Boolean);
     const developer=[
-      {id:'ports',name:'Process Explorer',icon:'lan',hint:'ports, processes, resource use, and termination'},
+      {id:'ports',name:'Processes and ports',icon:'lan',hint:'ports, processes, resource use, and termination'},
       {id:'dns',name:'DNS',icon:'dns',hint:'lookups and resolver comparison'},
       {id:'hosts',name:'Hosts File',icon:'edit_note',hint:'inspect and safely edit local hostname overrides'},
       {id:'network',name:'Network',icon:'network_check',hint:'inspect live traffic and the processes behind it'},
@@ -966,7 +967,7 @@
     ].filter(Boolean);
     const technical=catalog.filter((item)=>item.id!=='help'&&!['time-tracker','clipboard','log-tail','lock-inspector'].includes(item.id)).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
     const cards=(items)=>items.map((item)=>`<button type="button" class="help-tool" data-help-tool="${esc(item.id)}" title="Open ${esc(item.name)}">${icon(item.icon)}<span><strong>${esc(item.name)}</strong><small>${esc(item.hint)}</small></span>${icon('arrow_forward')}</button>`).join('');
-    host.innerHTML=header(tool,`<div class="help-page"><section class="help-lead"><span>${icon('search')}</span><div><h2>Search is how you get anywhere</h2><p>Press <kbd>Ctrl</kbd> + <kbd>K</kbd> from any screen, or type <kbd>&gt;</kbd> while you are not editing a field. Start typing a tool, project, action, technology, port, or process.</p></div></section><div class="help-columns"><section class="help-panel"><header>${icon('manage_search')}<strong>How results work</strong></header><ul><li>An empty search only shows destinations you opened recently.</li><li>Typing searches names first, then descriptions and keywords.</li><li>Use <kbd>↑</kbd>/<kbd>↓</kbd> and <kbd>Enter</kbd>, or click a row.</li><li>The pin beside a tool keeps it in the bottom status bar.</li><li><kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>9</kbd> opens the matching pinned tool.</li><li>Type <kbd>kill</kbd> plus a process, PID, or port to find termination commands.</li></ul></section><section class="help-panel"><header>${icon('bolt')}<strong>Commands and destinations</strong></header><div class="help-command"><code>Rescan projects</code><span>Run the project scan again · F5</span></div><div class="help-command"><code>Toggle terminal panel</code><span>Show or hide docked terminals · Ctrl+`</span></div><div class="help-command"><code>Show / Remove …</code><span>Turn project filters on and off</span></div><div class="help-command"><code>Run / Terminal / Pull …</code><span>Project actions generated from scanned repositories</span></div><div class="help-command"><code>Kill …</code><span>Terminate a matching process from search</span></div><div class="help-command"><code>Home / Settings</code><span>Navigate without permanent tabs</span></div></section></div><section class="help-tools"><header><div>${icon('handyman')}<strong>Available tools</strong></div><small>${core.length+native.length+utility.length} tools · type any name in search</small></header><h3>Core</h3><div class="help-tool-grid">${cards(core)}</div><h3>Windows and diagnostics</h3><div class="help-tool-grid">${cards(native)}</div><h3>Encode, hash, time, and formats</h3><div class="help-tool-grid">${cards(utility)}</div></section></div>`);
+    host.innerHTML=header(tool,`<div class="help-page"><section class="help-lead"><span>${icon('search')}</span><div><h2>Search is how you get anywhere</h2><p>Press <kbd>Ctrl</kbd> + <kbd>K</kbd> from any screen, or type <kbd>&gt;</kbd> while you are not editing a field. Start typing a tool, project, action, technology, port, or process.</p></div></section><div class="help-columns"><section class="help-panel"><header>${icon('manage_search')}<strong>How results work</strong></header><ul><li>An empty search only shows destinations you opened recently.</li><li>Typing searches names first, then descriptions and keywords.</li><li>Use <kbd>↑</kbd>/<kbd>↓</kbd> and <kbd>Enter</kbd>, or click a row.</li><li>Pinned tools sit in the rail on the left, under the sections.</li><li><kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>9</kbd> opens the matching pinned tool.</li><li>Type <kbd>kill</kbd> plus a process, PID, or port to find termination commands.</li></ul></section><section class="help-panel"><header>${icon('bolt')}<strong>Commands and destinations</strong></header><div class="help-command"><code>Rescan projects</code><span>Run the project scan again · F5</span></div><div class="help-command"><code>Toggle terminal panel</code><span>Show or hide docked terminals · Ctrl+`</span></div><div class="help-command"><code>Show / Remove …</code><span>Turn project filters on and off</span></div><div class="help-command"><code>Run / Terminal / Pull …</code><span>Project actions generated from scanned repositories</span></div><div class="help-command"><code>Kill …</code><span>Terminate a matching process from search</span></div><div class="help-command"><code>Home / Settings</code><span>The rail on the left lists every tool by section</span></div></section></div><section class="help-tools"><header><div>${icon('handyman')}<strong>Available tools</strong></div><small>${core.length+native.length+utility.length} tools · type any name in search</small></header><h3>Core</h3><div class="help-tool-grid">${cards(core)}</div><h3>Windows and diagnostics</h3><div class="help-tool-grid">${cards(native)}</div><h3>Encode, hash, time, and formats</h3><div class="help-tool-grid">${cards(utility)}</div></section></div>`);
   }
   */
   function renderEvents(tool) {
@@ -1183,7 +1184,7 @@
       git:{name:'Git',icon:'commit',hint:'stage, commit, branch, merge and history'},
       github:{name:'GitHub',icon:'merge',hint:'pull requests, issues and Actions in one inbox'},
       explorer:{name:'Files',icon:'folder_open',hint:'browse a folder and filter by file type'},
-      ports:{name:'Process Explorer',icon:'lan',hint:'ports, processes, resource use and safe kill'},
+      ports:{name:'Processes and ports',icon:'lan',hint:'ports, processes, resource use and safe kill'},
       network:{name:'Network',icon:'network_check',hint:'live traffic and the process behind it'},
       dns:{name:'DNS',icon:'dns',hint:'lookups and resolver comparison'},
       hosts:{name:'Hosts File',icon:'edit_note',hint:'safely edit hostname overrides'},
@@ -1279,21 +1280,205 @@
     loadRepairOverview(id);
   }
   async function loadRepairOverview(id){try{const rows=await invoke('repair_targets',{id});const target=host.querySelector('[data-repair-state]');if(!target)return;target.innerHTML=rows.length?rows.map((row,index)=>`<div class="repair-state-row"><code>${id==='net'?index+1:''}</code>${icon(id==='net'?'check_circle':id==='shell'&&row.id!=='explorer'?'database':id==='spooler'&&row.id!=='service'?'description':id==='gpu'?'monitor':'settings_applications')}<span><strong>${esc(row.name)}</strong><small class="mono">${esc(row.detail)}</small></span><em class="state-pill">${esc(row.status)}</em></div>`).join(''):'<div class="win-empty">No matching services or devices were found.</div>';status(`${rows.length} item${rows.length===1?'':'s'} inspected`,'ok');}catch(error){status(String(error),'bad');}}
+  // Sound, in the new design: one column per side, Output | Input. Each side
+  // holds its default device (volume, mute, live level), the devices to pick
+  // from and the apps using it. The frame is drawn once and refreshes write
+  // into it, so a slider being dragged is never replaced under the pointer.
+  const SND_SIDES = [
+    { flow: "playback", title: "Output", apps: "Apps playing", appsKey: "playing", glyph: "volume_up", off: "volume_off", none: "No app is playing sound." },
+    { flow: "recording", title: "Input", apps: "Apps recording", appsKey: "recording", glyph: "mic", off: "mic_off", none: "No app is recording." },
+  ];
+  const SND_BARS = 24;
+  let snd = { rows: null, apps: null, hist: {}, polling: false, tick: 0, ids: "" };
+  // Windows names an endpoint "Headphones (WH-1000XM5)": the part in
+  // brackets is the hardware, shown on its own line.
+  function sndSplit(name) { const m = /^(.*?)\s*\((.+)\)\s*$/.exec(name || ""); return m ? [m[1], m[2]] : [name || "", ""]; }
+  function sndRow(id) { return snd.rows?.find((r) => r.id === id); }
+  function sndApp(name) { return name ? name.charAt(0).toUpperCase() + name.slice(1) : name; }
   function renderAudioChooser(tool) {
-    const related = "";
-    host.innerHTML=header(tool,`<div class="win-status" data-win-status>Reading active playback and recording endpoints…</div><div class="audio-groups" data-audio-groups><div class="win-empty">Reading Windows Core Audio…</div></div>`,related);
+    snd = { rows: null, apps: null, hist: {}, polling: false, tick: 0, ids: "" };
+    const skeleton = `<div class="snd-dev skel"><span class="snd-ring"></span><span class="snd-dev-text"><strong>Reading devices</strong><small>&nbsp;</small></span></div>`;
+    const column = (s) => `<section class="snd-col" data-snd-flow="${s.flow}" aria-label="${s.title}">
+<h2>${s.title}</h2>
+<div class="snd-now">
+<div class="snd-now-head"><small>Default</small><strong data-snd-name class="skel-text">Reading devices</strong><span data-snd-hw>&nbsp;</span></div>
+<div class="snd-vol"><button type="button" class="snd-mute" data-snd-mute disabled aria-label="Mute">${icon(s.glyph)}</button><input type="range" min="0" max="100" value="0" data-snd-volume disabled aria-label="${s.title} volume"><output data-snd-level>–</output></div>
+<div class="snd-meter" data-snd-meter role="img" aria-label="${s.title} level">${"<i></i>".repeat(SND_BARS)}</div>
+</div>
+<h3>Devices</h3><div class="snd-devices" data-snd-devices>${skeleton.repeat(2)}</div>
+<h3>${s.apps}</h3><div class="snd-apps" data-snd-apps><div class="snd-empty skel-text">Reading apps</div></div>
+</section>`;
+    host.innerHTML = header(tool, `<div class="nd snd"><div class="snd-cols">${SND_SIDES.map(column).join("")}</div><footer class="snd-foot"><span class="snd-dot"></span><span class="snd-status" data-win-status>Reading audio devices</span><span class="snd-gap"></span><button type="button" class="snd-btn" data-snd-test>${icon("play_arrow")}Play test sound</button><button type="button" class="snd-btn" data-related-tool="repair-audio">${icon("restart_alt")}Restart audio</button><button type="button" class="snd-btn quiet" data-snd-settings>${icon("open_in_new")}Windows settings</button></footer></div>`);
     loadAudioDevices();
+    loadAudioApps();
+    timer = setInterval(sndPoll, 100);
   }
-  async function loadAudioDevices(){
-    try{const rows=await work("audio-devices","Reading audio devices",invoke("audio_devices"));const groups=[['recording','Input / Recording','mic'],['playback','Output / Playback','volume_up']];
-      host.querySelector("[data-audio-groups]").innerHTML=groups.map(([flow,label,glyph])=>`<section class="audio-group"><header>${icon(glyph)}<strong>${label}</strong></header>${rows.filter((r)=>r.flow===flow).map((r)=>`<div class="audio-device-row${r.isDefault?' on':''}${r.muted?' muted':''}"><button class="audio-device" data-audio-device="${esc(r.id)}"><span>${icon(r.isDefault?'check_circle':'radio_button_unchecked')}<strong>${esc(r.name)}</strong></span><small>${r.isDefault?'Default':'Set as default'}</small></button><div class="audio-device-controls"><div class="audio-volume"><button type="button" class="audio-mute${r.muted?' is-muted':''}" data-audio-muted="${esc(r.id)}" data-muted="${r.muted}" aria-pressed="${r.muted}" title="${r.muted?'Muted · click to unmute':'Click to mute'}" aria-label="${r.muted?'Unmute':'Mute'} ${esc(r.name)}">${icon(flow==='playback'?(r.muted?'volume_off':'volume_up'):(r.muted?'mic_off':'mic'))}</button><output>${r.volume}%</output><input type="range" min="0" max="100" value="${r.volume}" data-audio-volume="${esc(r.id)}" aria-label="Volume for ${esc(r.name)}" ${r.muted?'disabled':''}></div><button class="btn" data-audio-test="${esc(r.id)}" data-audio-flow="${flow}">${icon(flow==='playback'?'play_arrow':'mic')} ${flow==='playback'?'Play test':'Check input'}</button></div>${flow==='recording'?`<div class="audio-input-result" data-audio-test-result aria-live="polite" hidden></div>`:''}</div>`).join('')||'<div class="win-empty">No active devices.</div>'}</section>`).join('');status(`${rows.length} active audio device${rows.length===1?'':'s'}`,"ok");
-    }catch(error){status(String(error),"bad");}}
-  async function setAudioDevice(id){status("Setting the default device…");const result=await work("audio-default","Changing the default audio device",invoke("audio_set_default",{id}));if(!result.ok)return status(result.error||"Could not change the endpoint.","bad");await loadAudioDevices();status(result.output||"Default endpoint changed.","ok");}
-  async function setAudioVolume(id,volume){const result=await work("audio-volume","Changing device volume",invoke("audio_set_volume",{id,volume}));if(!result.ok){await loadAudioDevices();return status(result.error||"Could not change the volume.","bad");}status(result.output||`Volume changed to ${volume}%.`,"ok");}
-  async function setAudioMuted(id,muted,button){button.disabled=true;button.classList.add('spinning');button.setAttribute('aria-busy','true');button.innerHTML=icon('progress_activity');try{const result=await work("audio-muted",muted?'Muting device':'Unmuting device',invoke("audio_set_muted",{id,muted}));await loadAudioDevices();status(result.ok?(result.output||(muted?'Device muted.':'Device unmuted.')):(result.error||"Could not change mute state."),result.ok?'ok':'bad');}catch(error){status(String(error),'bad');}finally{if(button.isConnected){button.disabled=false;button.classList.remove('spinning');button.removeAttribute('aria-busy');button.innerHTML=icon(muted?'volume_up':'volume_off');}}}
-  function askUnmuteMic(id,button){const box=button.closest('.audio-device-row')?.querySelector('[data-audio-test-result]');if(!box)return;box.hidden=false;box.className='audio-input-result warn';box.innerHTML=`${icon('mic_off')}<span><strong>This microphone is muted</strong><small>It cannot hear anything until it is unmuted.</small></span><button class="btn primary" data-audio-unmute-test="${esc(id)}">${icon('mic')} Unmute and check</button><button class="btn" data-audio-ask-cancel>Cancel</button>`;}
-  async function unmuteAndTest(id){const result=await work("audio-muted","Unmuting microphone",invoke("audio_set_muted",{id,muted:false}));if(!result.ok)return status(result.error||"Could not unmute the microphone.","bad");await loadAudioDevices();const button=[...host.querySelectorAll('[data-audio-test]')].find((b)=>b.dataset.audioTest===id);if(button)return testAudioDevice(id,'recording',button);}
-  async function testAudioDevice(id,flow,button){const playback=flow==='playback';const resultBox=button.closest('.audio-device-row')?.querySelector('[data-audio-test-result]');if(resultBox)resultBox.hidden=false;button.disabled=true;button.classList.add('spinning');button.setAttribute('aria-busy','true');button.innerHTML=`${icon('progress_activity')} ${playback?'Playing…':'Listening…'}`;if(resultBox){resultBox.className='audio-input-result listening';resultBox.innerHTML=`${icon('graphic_eq')}<span>Listening for 2 seconds… speak now.</span>`;}status(playback?'Playing a test sound…':'Listening to the selected microphone for 2 seconds…');try{const result=await work("audio-test",playback?'Playing test sound':'Checking microphone input',invoke("audio_test",{id,flow}));if(!result.ok){if(resultBox){resultBox.className='audio-input-result bad';resultBox.innerHTML=`${icon('error')}<span>${esc(result.error||'Windows could not read this microphone.')}</span>`;}return status(result.error||"Could not test the device.","bad");}if(playback){await loadAudioDevices();return status(result.output||"Test sound played.","ok");}const peak=Number((result.output||'').match(/MIC_PEAK:(\d+)/)?.[1]);const detected=Number.isFinite(peak)&&peak>0;if(resultBox){resultBox.className=`audio-input-result ${detected?'ok':'warn'}`;resultBox.innerHTML=`${icon(detected?'check_circle':'mic_off')}<span><strong>${detected?`Input detected · Peak ${peak}%`:'No input detected'}</strong><small>${detected?'The selected microphone is working.':'Check mute, the physical mic switch, and Windows microphone privacy settings.'}</small></span>${detected?`<meter min="0" max="100" value="${peak}" aria-label="Peak input ${peak}%"></meter>`:''}`;}status(detected?`Microphone input detected; peak ${peak}%.`:'No microphone input was detected.',detected?'ok':'warn');}catch(error){if(resultBox){resultBox.className='audio-input-result bad';resultBox.innerHTML=`${icon('error')}<span>${esc(String(error))}</span>`;}status(String(error),'bad');}finally{if(button.isConnected){button.disabled=false;button.classList.remove('spinning');button.removeAttribute('aria-busy');button.innerHTML=`${icon(playback?'play_arrow':'mic')} ${playback?'Play test':'Check input'}`;}}}
+  async function loadAudioDevices(quiet) {
+    try {
+      const read = invoke("audio_devices");
+      const rows = await (quiet ? read : work("audio-devices", "Reading audio devices", read));
+      snd.rows = Array.isArray(rows) ? rows : [];
+      snd.ids = snd.rows.map((r) => r.id).sort().join("|");
+      drawSound();
+      if (!quiet) status(`${snd.rows.length} device${snd.rows.length === 1 ? "" : "s"} read`, "ok");
+    } catch (error) { status(String(error), "bad"); }
+  }
+  async function loadAudioApps() {
+    try { snd.apps = await invoke("audio_apps"); drawApps(); }
+    catch (error) { snd.apps = { playing: [], recording: [] }; drawApps(); status(String(error), "bad"); }
+  }
+  function drawSound() {
+    if (!host || !snd.rows) return;
+    for (const s of SND_SIDES) {
+      const col = host.querySelector(`[data-snd-flow="${s.flow}"]`);
+      if (!col) continue;
+      const list = snd.rows.filter((r) => r.flow === s.flow);
+      const cur = list.find((r) => r.isDefault);
+      const [name, hw] = cur ? sndSplit(cur.name) : [list.length ? "No default device" : "No device", ""];
+      const nameNode = col.querySelector("[data-snd-name]");
+      nameNode.textContent = name; nameNode.classList.remove("skel-text");
+      col.querySelector("[data-snd-hw]").textContent = hw || " ";
+      const mute = col.querySelector("[data-snd-mute]");
+      const muted = Boolean(cur?.muted);
+      mute.disabled = !cur;
+      mute.dataset.sndMute = cur?.id || "";
+      mute.classList.toggle("is-muted", muted);
+      mute.setAttribute("aria-pressed", String(muted));
+      mute.setAttribute("aria-label", `${muted ? "Unmute" : "Mute"} ${name}`);
+      mute.innerHTML = icon(muted ? s.off : s.glyph);
+      const slider = col.querySelector("[data-snd-volume]");
+      slider.disabled = !cur;
+      slider.dataset.sndVolume = cur?.id || "";
+      slider.setAttribute("aria-label", `${name} volume`);
+      if (cur && document.activeElement !== slider) slider.value = String(cur.volume);
+      const level = col.querySelector("[data-snd-level]");
+      level.textContent = !cur ? "–" : muted ? "muted" : `${cur.volume}%`;
+      level.classList.toggle("muted", muted);
+      col.querySelector("[data-snd-devices]").innerHTML = list.map((r) => {
+        const [n, h] = sndSplit(r.name);
+        return `<button type="button" class="snd-dev${r.isDefault ? " on" : ""}" data-snd-default="${esc(r.id)}" aria-pressed="${r.isDefault}"><span class="snd-ring"></span><span class="snd-dev-text"><strong>${esc(n)}</strong><small>${esc(h || " ")}</small></span><em>${r.muted ? "muted" : `${r.volume}%`}</em></button>`;
+      }).join("") || `<div class="snd-empty">No active ${s.flow === "playback" ? "output" : "input"} devices.</div>`;
+    }
+    drawApps();
+    drawMeters();
+  }
+  function drawApps() {
+    if (!host || !snd.apps) return;
+    for (const s of SND_SIDES) {
+      const box = host.querySelector(`[data-snd-flow="${s.flow}"] [data-snd-apps]`);
+      if (!box) continue;
+      const apps = snd.apps[s.appsKey] || [];
+      box.innerHTML = apps.map((a) => {
+        const device = sndRow(a.device);
+        const on = device ? sndSplit(device.name)[0] : "";
+        return `<div class="snd-app"><span class="snd-initial">${esc(sndApp(a.name).charAt(0))}</span><span class="snd-app-text"><strong>${esc(sndApp(a.name))}</strong><small>${esc(on ? `on ${on}` : `PID ${a.pid}`)}</small></span>${a.executable ? `<button type="button" class="snd-btn" data-snd-show="${esc(a.executable)}" aria-label="Show ${esc(sndApp(a.name))} window">Show</button>` : ""}</div>`;
+      }).join("") || `<div class="snd-empty">${s.none}</div>`;
+    }
+  }
+  function drawMeters() {
+    if (!host || !snd.rows) return;
+    for (const s of SND_SIDES) {
+      const meter = host.querySelector(`[data-snd-flow="${s.flow}"] [data-snd-meter]`);
+      if (!meter) continue;
+      const cur = snd.rows.find((r) => r.flow === s.flow && r.isDefault);
+      const hist = (cur && !cur.muted && snd.hist[cur.id]) || [];
+      const pad = SND_BARS - hist.length;
+      [...meter.children].forEach((bar, i) => {
+        const peak = i < pad ? 0 : hist[i - pad];
+        bar.style.height = `${Math.max(10, peak)}%`;
+        bar.classList.toggle("on", peak > 1);
+      });
+    }
+  }
+  // Peaks are cheap to read, so they are polled while the tool is open. A
+  // device that appears or disappears shows up as a change in the ids, which
+  // is the only time the (slower) device list is read again on its own.
+  async function sndPoll() {
+    if (!host?.isConnected || active !== "repair-swap") { clearInterval(timer); timer = 0; return; }
+    if (document.hidden || snd.polling) return;
+    snd.polling = true;
+    try {
+      const levels = await invoke("audio_levels");
+      for (const { id, peak } of levels) {
+        const h = snd.hist[id] || (snd.hist[id] = []);
+        h.push(peak);
+        if (h.length > SND_BARS) h.shift();
+      }
+      drawMeters();
+      const ids = levels.map((l) => l.id).sort().join("|");
+      if (snd.rows && ids !== snd.ids) { snd.ids = ids; loadAudioDevices(true); loadAudioApps(); }
+    } catch (_) {
+      // A missed sample leaves the meter as it was; the next one redraws it.
+    } finally { snd.polling = false; }
+    snd.tick += 1;
+    if (snd.tick % 30 === 0) loadAudioApps();
+  }
+  async function sndDefault(id) {
+    const row = sndRow(id);
+    if (!row || row.isDefault) return;
+    const [name] = sndSplit(row.name);
+    const side = row.flow === "playback" ? "output" : "input";
+    status(`Setting ${name} as default ${side}`);
+    try {
+      const result = await work("audio-default", `Setting default ${side}`, invoke("audio_set_default", { id }));
+      if (!result.ok) return status(result.error || "Windows did not change the default device.", "bad");
+      await loadAudioDevices(true);
+      loadAudioApps();
+      status(`Default ${side}: ${name}`, "ok");
+    } catch (error) { status(String(error), "bad"); }
+  }
+  async function sndMute(button) {
+    const row = sndRow(button.dataset.sndMute);
+    if (!row) return;
+    const [name] = sndSplit(row.name);
+    const muted = !row.muted;
+    button.disabled = true;
+    try {
+      const result = await work("audio-muted", `${muted ? "Muting" : "Unmuting"} ${name}`, invoke("audio_set_muted", { id: row.id, muted }));
+      if (!result.ok) return status(result.error || "Windows did not change the mute state.", "bad");
+      row.muted = muted;
+      drawSound();
+      status(`${muted ? "Muted" : "Unmuted"} ${name}`, "ok");
+    } catch (error) { status(String(error), "bad"); }
+    finally { if (button.isConnected) button.disabled = !sndRow(button.dataset.sndMute); }
+  }
+  function sndVolumeInput(slider) {
+    const out = slider.closest(".snd-vol")?.querySelector("[data-snd-level]");
+    if (out && !out.classList.contains("muted")) out.textContent = `${slider.value}%`;
+  }
+  async function sndVolume(slider) {
+    const row = sndRow(slider.dataset.sndVolume);
+    if (!row) return;
+    const volume = Number(slider.value);
+    const [name] = sndSplit(row.name);
+    try {
+      const result = await work("audio-volume", `Setting ${name} volume`, invoke("audio_set_volume", { id: row.id, volume }));
+      if (!result.ok) { status(result.error || "Windows did not change the volume.", "bad"); return loadAudioDevices(true); }
+      row.volume = volume;
+      drawSound();
+      status(`${name} volume ${volume}%`, "ok");
+    } catch (error) { status(String(error), "bad"); }
+  }
+  async function sndTest(button) {
+    const cur = snd.rows?.find((r) => r.flow === "playback" && r.isDefault);
+    if (!cur) return status("There is no default output device.", "warn");
+    const [name] = sndSplit(cur.name);
+    button.disabled = true;
+    status(`Playing a test sound on ${name}`);
+    try {
+      const result = await work("audio-test", "Playing test sound", invoke("audio_test", { id: cur.id, flow: "playback" }));
+      status(result.ok ? `Played a test sound on ${name}` : (result.error || "Could not play the test sound."), result.ok ? "ok" : "bad");
+    } catch (error) { status(String(error), "bad"); }
+    finally { if (button.isConnected) button.disabled = false; }
+  }
+  async function sndSettings() {
+    try { await work("open-settings", "Opening Windows sound settings", invoke("sidebar_open_settings", { page: "sound" })); status("Opened Windows sound settings", "ok"); }
+    catch (error) { status(String(error), "bad"); }
+  }
+  async function sndShow(executable) {
+    try { await work("audio-show", "Bringing the app to the front", invoke("media_focus", { sourceId: executable, launchTarget: null, title: null, artist: null })); }
+    catch (error) { status(String(error), "bad"); }
+  }
   function renderTargetRepair(tool){host.innerHTML=header(tool,`<div class="win-status" data-win-status>Inspecting this machine…</div><div class="target-list" data-target-list><div class="win-empty">Reading available targets…</div></div>`);loadRepairTargets();}
   async function loadRepairTargets(){const id=active.replace("repair-","");try{const rows=await work(`repair-targets-${id}`,"Reading repair targets",invoke("repair_targets",{id}));host.querySelector("[data-target-list]").innerHTML=rows.length?rows.map((r)=>`<button class="target-row${armed===r.id?' armed':''}" data-target-id="${esc(r.id)}"><span>${icon(armed===r.id?'warning':'radio_button_unchecked')}<strong>${esc(r.name)}</strong><small>${esc(r.detail)}</small></span><em>${esc(armed===r.id?'Click again to confirm':r.status)}</em></button>`).join(''):`<div class="win-empty">${id==='bounds'?'Every visible window is already on-screen.':id==='wifi'?'No physical network adapters were found on this machine.':'No matching active devices were found.'}</div>`;status(`${rows.length} target${rows.length===1?'':'s'} found`,rows.length?'ok':'');}catch(error){status(String(error),'bad');}}
   async function runTargetRepair(target){const id=active.replace('repair-','');if(armed!==target){armed=target;await loadRepairTargets();return status('Review the selected item, then click it again to confirm.','warn');}const result=await work(`repair-target-${id}`,id==='wifi'?'Resetting the connection':`Running ${id} repair`,invoke('repair_target_run',{id,target}));armed='';if(!result.ok)return status(result.error||'Repair failed.','bad');await loadRepairTargets();status(result.output||'Completed.','ok');}
@@ -1623,6 +1808,11 @@
     if (pop) return window.wintShell?.popOutTool?.(pop.dataset.popoutTool);
     const pin = event.target.closest("[data-win-pin]");
     if (pin) { window.wintShell?.toggleToolPin(pin.dataset.winPin); return render(); }
+    const sndDef=event.target.closest("[data-snd-default]");if(sndDef)return sndDefault(sndDef.dataset.sndDefault);
+    const sndMuteBtn=event.target.closest("[data-snd-mute]");if(sndMuteBtn)return sndMute(sndMuteBtn);
+    const sndTestBtn=event.target.closest("[data-snd-test]");if(sndTestBtn)return sndTest(sndTestBtn);
+    if(event.target.closest("[data-snd-settings]"))return sndSettings();
+    const sndShowBtn=event.target.closest("[data-snd-show]");if(sndShowBtn)return sndShow(sndShowBtn.dataset.sndShow);
     const related=event.target.closest("[data-related-tool]");if(related){window.wintShell?.openTool(related.dataset.relatedTool);return;}
     if (event.target.closest("[data-win-refresh]")) return active === "events" ? loadEvents() : active === "registry" ? (regMode === "watch" ? pollRegistry() : loadRegistry()) : active === "system" ? (systemMode === "environment" ? loadSystem() : systemMode === "locks" ? inspectLocks() : loadLogTail()) : active === "log-tail" ? loadLogTail() : active === "lock-inspector" ? inspectLocks() : render();
     if (event.target.closest("[data-tracker-toggle]")) return setTrackerEnabled(!trackerStatus.enabled);
@@ -1676,11 +1866,6 @@
     const key=event.target.closest("[data-reg-key]"); if(key){regPath += `\\${key.dataset.regKey}`;regSelected='';return renderRegistry(catalog.find((x)=>x.id==='registry')); }
     const del=event.target.closest("[data-reg-delete]"); if(del){const key=`reg:${del.dataset.regDelete}`;if(armed!==key){armed=key;renderRegistryDetail();status(`Click delete again to confirm ${del.dataset.regDelete}.`,"warn");return;}return changeRegistry({path:regPath,name:del.dataset.regDelete,kind:"REG_SZ",value:"",delete:true});}
     const repair=event.target.closest("[data-repair]"); if(repair)return runRepair(repair.dataset.repair);
-    const audioMuted=event.target.closest("[data-audio-muted]");if(audioMuted)return setAudioMuted(audioMuted.dataset.audioMuted,audioMuted.dataset.muted!=='true',audioMuted);
-    const audioTest=event.target.closest("[data-audio-test]");if(audioTest){if(audioTest.dataset.audioFlow==='recording'&&audioTest.closest('.audio-device-row')?.classList.contains('muted'))return askUnmuteMic(audioTest.dataset.audioTest,audioTest);return testAudioDevice(audioTest.dataset.audioTest,audioTest.dataset.audioFlow,audioTest);}
-    const unmuteTest=event.target.closest("[data-audio-unmute-test]");if(unmuteTest){unmuteTest.disabled=true;return unmuteAndTest(unmuteTest.dataset.audioUnmuteTest);}
-    const askCancel=event.target.closest("[data-audio-ask-cancel]");if(askCancel){const box=askCancel.closest('[data-audio-test-result]');box.hidden=true;box.replaceChildren();return;}
-    const audio=event.target.closest("[data-audio-device]");if(audio)return setAudioDevice(audio.dataset.audioDevice);
     const target=event.target.closest("[data-target-id]");if(target)return runTargetRepair(target.dataset.targetId);
   }
 
@@ -1761,7 +1946,7 @@
   }
   window.wintWindowsTools = {
     catalog: () => catalog.map((x) => ({ ...x })),
-    mount(node) { host = node; host.onclick = click; host.oninput = (event) => { const toolSearch=event.target.closest("[data-dock-tool-search]");if(toolSearch){dockToolQuery=toolSearch.value;filterDockTools();return;} const barSize=event.target.closest("[data-dock-size]");if(barSize){const key=barSize.dataset.dockSize;bar={...bar,[key]:Number(barSize.value)};saveBar();host.querySelector(`[data-dock-size-out="${key}"]`)?.replaceChildren(`${barSize.value} px`);return;} const slider=event.target.closest("[data-audio-volume]");if(slider)slider.closest(".audio-volume")?.querySelector("output")?.replaceChildren(`${slider.value}%`); const width=event.target.closest("[data-dock-width]");if(width)host.querySelector("[data-dock-width-out]")?.replaceChildren(`${width.value} dip`); }; host.onchange = (event) => { const toolChoice=event.target.closest("[data-dock-tool-choice]");if(toolChoice){const tool=(toolCatalog||[]).find((x)=>x.id===toolChoice.dataset.dockToolChoice);if(tool){const without=barTools().filter((x)=>x.id!==tool.id);bar={...bar,tools:toolChoice.checked?[...without,{id:tool.id,name:tool.name,icon:tool.icon}]:without};saveBar();renderSidebar(catalog.find((x)=>x.id==="sidebar"));requestAnimationFrame(()=>host.querySelector("[data-dock-tool-search]")?.focus());}return;} const preset=event.target.closest("[data-dock-preset]");if(preset){bar={...bar,iconSize:Number(preset.dataset.iconSize),textSize:Number(preset.dataset.textSize),trayIconSize:Number(preset.dataset.trayIconSize)};return saveBar();} const media=event.target.closest("[data-dock-media]");if(media){bar={...bar,mediaMode:media.value};return saveBar();} const onStart=event.target.closest("[data-dock-on-start]");if(onStart){bar={...bar,dockOnStart:onStart.checked};return saveBar();} const seconds=event.target.closest("[data-dock-clock-seconds]");if(seconds){bar={...bar,clockSeconds:seconds.checked};return saveBar();} const hideBar=event.target.closest("[data-dock-hide-taskbar]");if(hideBar){bar={...bar,hideTaskbar:hideBar.checked};saveBar();host.querySelectorAll("[data-dock-hide-taskbar-completely]").forEach((box)=>{box.disabled=!hideBar.checked;});return dock.docked?dockCall("sidebar_configure",{hideTaskbar:hideBar.checked,hideCompletely:bar.hideTaskbarCompletely===true}):undefined;} const hideAll=event.target.closest("[data-dock-hide-taskbar-completely]");if(hideAll){bar={...bar,hideTaskbarCompletely:hideAll.checked};saveBar();return dock.docked?dockCall("sidebar_configure",{hideCompletely:hideAll.checked}):undefined;} const barSlot=event.target.closest("[data-dock-slot]");if(barSlot){bar={...bar,slots:{...bar.slots,[barSlot.dataset.dockSlot]:barSlot.checked}};return saveBar();} const dockWidth=event.target.closest("[data-dock-width]");if(dockWidth){dock={...dock,width:Number(dockWidth.value)};return dockCall("sidebar_configure",{width:dock.width});} const slider=event.target.closest("[data-audio-volume]");if(slider)return setAudioVolume(slider.dataset.audioVolume,Number(slider.value)); const from=event.target.closest("[data-awake-from]");if(from){const minute=awakeMinutes(from.value);if(minute!==null)saveAwakeSchedule({startMinute:minute});return;} const to=event.target.closest("[data-awake-to]");if(to){const minute=awakeMinutes(to.value);if(minute!==null)saveAwakeSchedule({endMinute:minute});} }; host.onkeydown = (e) => { if (e.key !== "Enter") return; if(e.target.matches("[data-event-text]"))loadEvents();else if(e.target.matches("[data-reg-path]"))loadRegistry();else if(e.target.matches("[data-log-path],[data-log-filter]"))loadLogTail();else if(e.target.matches("[data-lock-path]"))inspectLocks(); }; render(); },
+    mount(node) { host = node; host.onclick = click; host.oninput = (event) => { const toolSearch=event.target.closest("[data-dock-tool-search]");if(toolSearch){dockToolQuery=toolSearch.value;filterDockTools();return;} const barSize=event.target.closest("[data-dock-size]");if(barSize){const key=barSize.dataset.dockSize;bar={...bar,[key]:Number(barSize.value)};saveBar();host.querySelector(`[data-dock-size-out="${key}"]`)?.replaceChildren(`${barSize.value} px`);return;} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolumeInput(sndVol); const width=event.target.closest("[data-dock-width]");if(width)host.querySelector("[data-dock-width-out]")?.replaceChildren(`${width.value} dip`); }; host.onchange = (event) => { const toolChoice=event.target.closest("[data-dock-tool-choice]");if(toolChoice){const tool=(toolCatalog||[]).find((x)=>x.id===toolChoice.dataset.dockToolChoice);if(tool){const without=barTools().filter((x)=>x.id!==tool.id);bar={...bar,tools:toolChoice.checked?[...without,{id:tool.id,name:tool.name,icon:tool.icon}]:without};saveBar();renderSidebar(catalog.find((x)=>x.id==="sidebar"));requestAnimationFrame(()=>host.querySelector("[data-dock-tool-search]")?.focus());}return;} const preset=event.target.closest("[data-dock-preset]");if(preset){bar={...bar,iconSize:Number(preset.dataset.iconSize),textSize:Number(preset.dataset.textSize),trayIconSize:Number(preset.dataset.trayIconSize)};return saveBar();} const media=event.target.closest("[data-dock-media]");if(media){bar={...bar,mediaMode:media.value};return saveBar();} const onStart=event.target.closest("[data-dock-on-start]");if(onStart){bar={...bar,dockOnStart:onStart.checked};return saveBar();} const seconds=event.target.closest("[data-dock-clock-seconds]");if(seconds){bar={...bar,clockSeconds:seconds.checked};return saveBar();} const hideBar=event.target.closest("[data-dock-hide-taskbar]");if(hideBar){bar={...bar,hideTaskbar:hideBar.checked};saveBar();host.querySelectorAll("[data-dock-hide-taskbar-completely]").forEach((box)=>{box.disabled=!hideBar.checked;});return dock.docked?dockCall("sidebar_configure",{hideTaskbar:hideBar.checked,hideCompletely:bar.hideTaskbarCompletely===true}):undefined;} const hideAll=event.target.closest("[data-dock-hide-taskbar-completely]");if(hideAll){bar={...bar,hideTaskbarCompletely:hideAll.checked};saveBar();return dock.docked?dockCall("sidebar_configure",{hideCompletely:hideAll.checked}):undefined;} const barSlot=event.target.closest("[data-dock-slot]");if(barSlot){bar={...bar,slots:{...bar.slots,[barSlot.dataset.dockSlot]:barSlot.checked}};return saveBar();} const dockWidth=event.target.closest("[data-dock-width]");if(dockWidth){dock={...dock,width:Number(dockWidth.value)};return dockCall("sidebar_configure",{width:dock.width});} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolume(sndVol); const from=event.target.closest("[data-awake-from]");if(from){const minute=awakeMinutes(from.value);if(minute!==null)saveAwakeSchedule({startMinute:minute});return;} const to=event.target.closest("[data-awake-to]");if(to){const minute=awakeMinutes(to.value);if(minute!==null)saveAwakeSchedule({endMinute:minute});} }; host.onkeydown = (e) => { if (e.key !== "Enter") return; if(e.target.matches("[data-event-text]"))loadEvents();else if(e.target.matches("[data-reg-path]"))loadRegistry();else if(e.target.matches("[data-log-path],[data-log-filter]"))loadLogTail();else if(e.target.matches("[data-lock-path]"))inspectLocks(); }; render(); },
     open(id) { if (!catalog.some((x) => x.id === id)) return; active = id; render(); if (id === "events") restoreEventPopout(); resumeHandoff(id); },
     opened() { if (active === "events" && timer) loadEvents(); },
     active: () => active,

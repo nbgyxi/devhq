@@ -77,9 +77,9 @@ pub async fn workspace_open(
     );
     // Match --bg in styles.css so the frame never flashes the wrong scheme.
     let background = if light {
-        tauri::webview::Color(244, 245, 248, 255)
+        tauri::webview::Color(246, 245, 241, 255)
     } else {
-        tauri::webview::Color(12, 13, 17, 255)
+        tauri::webview::Color(18, 18, 17, 255)
     };
     // Stamp the theme onto <html> before any stylesheet paints, same as a
     // popped-out tool window - the terminal panel keeps its own fixed palette

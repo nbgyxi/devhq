@@ -54,6 +54,7 @@ mod path_ping;
 mod picker;
 pub mod procs;
 mod recent;
+mod freeze_probe;
 mod recovery;
 #[cfg(windows)]
 mod reg;
@@ -960,6 +961,57 @@ fn epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// A window brought forward from outside - the sidebar's window list above all,
+/// which activates it with `SetForegroundWindow` from another window - can end
+/// up active with the keyboard focus on its own frame rather than in the page.
+/// An active window gets the mouse wheel through its focus, not through
+/// whatever is under the pointer, and the frame does nothing with it: the page
+/// would not scroll until it was clicked once. Windows that hold more than one
+/// webview (the main window's embedded tools, the Workspace's browser panel)
+/// are the ones WebView2 does not hand the focus back to by itself.
+///
+/// So once activation has settled, if the focus is still on the frame, give it
+/// to the window's own page. When it is anywhere else - a page or an embedded
+/// tool the user clicked straight into - it is left exactly where it is.
+#[cfg(windows)]
+fn focus_page_after_activation(window: &tauri::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
+    let hwnd = hwnd.0 as isize;
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    // Off the main thread: the wait is for activation to finish, and the
+    // checks below only read state Windows already keeps per thread.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let frame_has_focus = unsafe {
+            let frame = windows::Win32::Foundation::HWND(hwnd as *mut _);
+            if GetForegroundWindow() != frame {
+                return;
+            }
+            let thread = GetWindowThreadProcessId(frame, None);
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            GetGUIThreadInfo(thread, &mut info).is_ok()
+                && (info.hwndFocus == frame || info.hwndFocus.0.is_null())
+        };
+        if !frame_has_focus {
+            return;
+        }
+        let Some(webview) = app.get_webview(&label) else { return };
+        let _ = webview.with_webview(|platform| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+            let _ = platform
+                .controller()
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        });
+    });
+}
+
 /// Runs blocking work off the UI thread. Every command that touches the disk or
 /// spawns a process goes through here, because a synchronous `#[tauri::command]`
 /// runs on the main thread and freezes the window for as long as it takes.
@@ -1059,6 +1111,26 @@ async fn troubleshoot_collect(
 #[tauri::command]
 async fn health_note(text: String) {
     health::note(text.chars().take(300).collect::<String>());
+}
+
+/// A page saying its own script is still running, once a second. See
+/// `health::page_pulse`: this is what tells a page stuck in its own script
+/// apart from a window that is not answering at all.
+#[tauri::command]
+async fn page_pulse(
+    webview: tauri::Webview,
+    page: String,
+    visible: bool,
+    busiest_ms: u64,
+    busy_ms: u64,
+) {
+    health::page_pulse(
+        webview.label(),
+        page.chars().take(80).collect(),
+        visible,
+        busiest_ms,
+        busy_ms,
+    );
 }
 
 /// An uncaught fault from a webview.
@@ -2735,6 +2807,11 @@ struct DiskSpaceItemEvent {
     scan_id: u64,
     token: String,
     item: disk_space::SpaceItem,
+    /// Areas that could not be read while measuring this item.
+    skipped: u64,
+    /// Top-level entries measured so far, and how many there are.
+    measured: usize,
+    total: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -2746,26 +2823,64 @@ struct DiskSpaceDoneEvent {
     error: Option<String>,
 }
 
+/// The newest scan as the backend knows it: its token, whether it is still
+/// running, and how it ended. A window that missed the events - a pop-out
+/// still loading, a webview that was busy - asks for this instead of waiting
+/// on an end that has already happened.
+static DISK_SCAN_LAST: std::sync::Mutex<Option<(String, bool, Option<DiskSpaceDoneEvent>)>> =
+    std::sync::Mutex::new(None);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskSpaceScanStatus {
+    /// False when the backend has no record of this token at all.
+    known: bool,
+    running: bool,
+    done: Option<DiskSpaceDoneEvent>,
+}
+
+#[tauri::command]
+fn disk_space_scan_status(token: String) -> DiskSpaceScanStatus {
+    let last = DISK_SCAN_LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match last.as_ref() {
+        Some((known, running, done)) if *known == token => DiskSpaceScanStatus {
+            known: true,
+            running: *running,
+            done: done.clone(),
+        },
+        _ => DiskSpaceScanStatus { known: false, running: false, done: None },
+    }
+}
+
 #[tauri::command]
 fn disk_space_scan_start(app: AppHandle, path: String, token: String) -> u64 {
     let scan_id = DISK_SCAN_ID.fetch_add(1, Ordering::Relaxed);
+    *DISK_SCAN_LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((token.clone(), true, None));
     std::thread::spawn(move || {
         let item_app = app.clone();
         let item_token = token.clone();
-        let result = disk_space::scan_stream(
-            path,
-            |item| {
-                let _ = item_app.emit(
-                    "disk-space:item",
-                    DiskSpaceItemEvent {
-                        scan_id,
-                        token: item_token.clone(),
-                        item,
-                    },
-                );
-            },
-            move || DISK_SCAN_ID.load(Ordering::Relaxed) == scan_id + 1,
-        );
+        // A panic anywhere in the walk must still end the scan in the window;
+        // otherwise it says "Scanning" for ever.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            disk_space::scan_stream(
+                path,
+                |progress| {
+                    let _ = item_app.emit(
+                        "disk-space:item",
+                        DiskSpaceItemEvent {
+                            scan_id,
+                            token: item_token.clone(),
+                            item: progress.item,
+                            skipped: progress.skipped,
+                            measured: progress.measured,
+                            total: progress.total,
+                        },
+                    );
+                },
+                move || DISK_SCAN_ID.load(Ordering::Relaxed) == scan_id + 1,
+            )
+        }))
+        .unwrap_or_else(|_| Err("The scan stopped because of an internal error. Try again.".into()));
         let payload = match result {
             Ok(result) => DiskSpaceDoneEvent {
                 scan_id,
@@ -2780,6 +2895,12 @@ fn disk_space_scan_start(app: AppHandle, path: String, token: String) -> u64 {
                 error: Some(error),
             },
         };
+        {
+            let mut last = DISK_SCAN_LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_ref().is_some_and(|(known, _, _)| *known == token) {
+                *last = Some((token.clone(), false, Some(payload.clone())));
+            }
+        }
         let _ = app.emit("disk-space:done", payload);
     });
     scan_id
@@ -3574,6 +3695,11 @@ pub fn run() {
     // WinT already running - unelevated - and exit, which is the one thing it
     // exists not to do. See `term::admin_request`.
     let argv = std::env::args().collect::<Vec<_>>();
+    // A WinT started only to write memory dumps of a frozen one: it does that
+    // and nothing else - no window, no single-instance lock, no tray.
+    if let Some(code) = freeze_probe::helper(&argv) {
+        std::process::exit(code);
+    }
     // A WinT started to replace one that crashed waits for that one to be
     // gone before anything below asks for the single-instance lock.
     recovery::before_start(&argv);
@@ -3928,6 +4054,7 @@ pub fn run() {
             disk_space_scan,
             disk_space_scan_start,
             disk_space_scan_cancel,
+            disk_space_scan_status,
             analytics_page_view,
             scan_cancel,
             default_root,
@@ -4166,10 +4293,13 @@ pub fn run() {
             media_control::media_focus,
             media_control::media_audio_streams,
             media_control::media_audio_mute,
+            media_control::audio_apps,
+            media_control::audio_levels,
             health_report,
             health_reveal,
             troubleshoot_collect,
             health_note,
+            page_pulse,
             ui_error,
             startup_entries,
             startup_set_enabled,
@@ -4274,6 +4404,10 @@ pub fn run() {
                 if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                     window_geometry::flush(app);
                 }
+            }
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                focus_page_after_activation(window);
             }
             if !matches!(event, tauri::WindowEvent::Destroyed) {
                 return;

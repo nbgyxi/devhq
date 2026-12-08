@@ -2021,7 +2021,7 @@
   volumeSlider.addEventListener("input", () => setVolume(Number(volumeSlider.value)));
   volumeMute.addEventListener("click", toggleMute);
   volumeDevices.addEventListener("click", () => {
-    say("Opening the Sound Device Switcher");
+    say("Opening Sound");
     openTool("repair-swap");
   });
   // Right-click on the row is the tile's own menu: Windows' sound settings
@@ -2046,7 +2046,7 @@
     // Which device is playing is the other half of the volume, and WinT has a
     // tool for it that does more than Windows' own page: it sets all three
     // roles at once and tests the device. So it comes first.
-    items.push(await act("Sound Device Switcher…", () => park("repair-swap")));
+    items.push(await act("Sound…", () => park("repair-swap")));
     items.push(await settingsItem("Sound settings…", "sound"));
     return items;
   });

@@ -16,6 +16,98 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.198.1",
+      title: "Disk space no longer freezes or crashes, and its status is always right",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Scanning a very deeply nested folder could crash WinT: the folder walk used recursion and ran out of stack, which ends the whole app. It now keeps a list of folders to read instead, so any depth is safe."],
+        ["fix", "A folder holding thousands of files froze the window while it was scanned, because every result redrew thousands of tiles and re-sorted the whole list. The treemap now draws the 300 largest areas and puts the rest in one tile that says how many there are."],
+        ["fix", "If the scan failed internally it said Scanning for ever. It now always ends, with a message. While a scan is shown as running, WinT checks every two seconds that it still is, so a scan that ended unseen (in a pop-out still loading, or replaced by a scan started elsewhere) is shown as ended."],
+        ["better", "The scan shows how far it has got: 142 / 310 areas measured, in the tool and in the status bar. Protected areas that were skipped are counted as the scan goes, not only at the end."],
+        ["fix", "Unaccounted space is worked out from the drive's free space after the scan, not from the figure read before it."],
+        ["better", "Disk Space Usage is called Disk space, and a scan handed to a pop-out window keeps its line in the status bar."],
+      ],
+    },
+    {
+      version: "0.198.0",
+      title: "Tool headers, page alignment and the status bar in the new layout",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Home's list shows every pinned tool under Pinned, including those past the six that fit in the rail."],
+        ["better", "Tool headers name the section and the tool, for example Everyday › Sound, in one line. The icon tile and the description line are gone from the main window; the section list already shows both."],
+        ["better", "Pop out, Pin and Close are plain, smaller buttons. Pin says Pin, or Pinned with its Ctrl number."],
+        ["better", "Tool pages start at the left edge instead of sitting in the middle of a wide window: Keep awake, Help, Screenshot, the Git repository picker and the Git explainer."],
+        ["better", "The status bar shows what WinT is doing on the left, then Assistant, Terminal, Feedback and the version, without dividers. The AI button is now called Assistant."],
+      ],
+    },
+    {
+      version: "0.197.0",
+      title: "Sections down the left edge",
+      date: "2026-12-08",
+      changes: [
+        ["new", "A rail down the left edge holds seven sections: Home, Code, Network, Windows, Health and fixes, Everyday and Convert. Next to it, the tools in the selected section. Every tool has a section; the ten repair tools that were under More are in Health and fixes, and Sound is in Everyday."],
+        ["better", "Pinned tools sit in the rail under the sections, up to six, and Settings is at the bottom of the rail. The status bar no longer carries pins or a Settings button, and the title bar no longer has a Home button."],
+        ["better", "Clicking the selected section again hides the list, leaving only the rail. Below 900 px wide the list is hidden."],
+        ["better", "Tools have plain names: Processes and ports, Connections, PATH and environment, Event log, Time tracker, Sound, Restart audio, Reset GPU and display, Recover off-screen windows, Reset network stack, Reset Wi-Fi, Power-cycle adapters, Re-detect USB, Clear shell cache and Clear print queue."],
+      ],
+    },
+    {
+      version: "0.196.2",
+      title: "New colours, and the docked sidebar keeps to the edge",
+      date: "2026-12-08",
+      changes: [
+        ["better", "WinT uses the new Graphite (dark) and Paper (light) colours everywhere: warm greys instead of blue-greys, and a clearer blue for the accent. Text on blue buttons in dark mode is dark, so it can be read."],
+        ["fix", "Showing the taskbar again still moved the docked sidebar off the screen edge. The sidebar now puts itself back whenever it is moved from where it was docked, and also checks Windows' final answer on where it may sit, not only the first one. Both cases leave a line in the troubleshooting log."],
+      ],
+    },
+    {
+      version: "0.196.1",
+      title: "The docked sidebar stays on the screen edge when the taskbar comes back",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Showing the taskbar again could move the docked sidebar in by its own width and leave an empty strip at the screen edge. The sidebar now registers again with Windows when that happens and goes back to the edge. Each time it does, the troubleshooting log gets a line."],
+      ],
+    },
+    {
+      version: "0.196.0",
+      title: "Sound in the new design: Output and Input side by side",
+      date: "2026-12-08",
+      changes: [
+        ["new", "Sound shows Output and Input as two columns. Each has its default device with volume, mute and a live level meter, the devices to switch to, and the apps using it."],
+        ["new", "Apps recording: the Input column lists the apps using a microphone, next to Apps playing under Output. Show brings an app's window to the front."],
+        ["better", "The level meters move with the actual sound, so a silent output or a muted microphone is visible without playing a test. Check input is gone; the meter replaces it."],
+        ["better", "Plugging in or removing an audio device updates the lists on its own."],
+        ["better", "Play test sound, Restart audio and Windows settings sit in the footer of the tool."],
+      ],
+    },
+    {
+      version: "0.195.3",
+      title: "Freezes that stop every window now leave evidence behind",
+      date: "2026-11-27",
+      changes: [
+        ["better", "When every WinT window stops responding at once, the troubleshooting log now says so in one line rather than one line per window. Next to it, it records whether WinT's background work, its web engine and the Windows taskbar were still responding, and which program was in front."],
+        ["new", "If every window stays stuck for 10 seconds, WinT saves memory snapshots of itself, its web engine and Explorer to %LOCALAPPDATA%\\WinT\\dumps, so the exact cause can be found afterwards. It keeps the last three sets. They hold what those programs had in memory, so they stay on this PC and are never added to the troubleshooting files."],
+        ["fix", "Clipboard history no longer waits on a program that has stopped responding. That wait kept the clipboard locked for every other program until the stuck one recovered. A clipboard read that takes half a second or more now shows up in the log."],
+      ],
+    },
+    {
+      version: "0.195.2",
+      title: "The Workspace keeps answering through a long agent run",
+      date: "2026-11-26",
+      changes: [
+        ["fix", "The Workspace no longer freezes while an agent like Claude is writing into a long conversation. The chat used to redraw the whole conversation on every frame, so it got slower as the session grew, until clicks stopped getting through. It now redraws only the part that is changing."],
+        ["new", "If any window's page gets stuck, or stalls for a second or more, the troubleshooting log now says which window it was, even when the window frame itself kept answering. Freezes like this one used to leave nothing in the log."],
+      ],
+    },
+    {
+      version: "0.195.1",
+      title: "The wheel scrolls a window switched to from the sidebar",
+      date: "2026-11-26",
+      changes: [
+        ["fix", "A window brought forward from the sidebar scrolls with the mouse wheel straight away. The projects view and the Workspace used to need one click inside before the wheel did anything."],
+      ],
+    },
+    {
       version: "0.195.0",
       title: "Workspace: see what changed, paste images into chat",
       date: "2026-11-26",

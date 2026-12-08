@@ -547,7 +547,7 @@
   function drawSelection(g, shape, scale) {
     const line = ratio() / scale;
     g.save();
-    g.strokeStyle = "#6d8bff";
+    g.strokeStyle = "#7cb7ff";
     g.lineWidth = line * 1.5;
     if (shape.type !== "arrow") {
       const b = bounds(shape);

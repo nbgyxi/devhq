@@ -353,7 +353,7 @@ pub async fn term_popout(
         .inner_size(saved_width, saved_height)
         .min_inner_size(400.0, 200.0)
         .decorations(false)
-        .background_color(tauri::webview::Color(12, 13, 17, 255));
+        .background_color(tauri::webview::Color(18, 18, 17, 255));
         let pair = |value: Option<String>| {
             value.and_then(|value| {
                 let (a, b) = value.split_once(',')?;
@@ -534,7 +534,7 @@ pub fn open_admin_window(app: &AppHandle, request: &AdminRequest) -> Result<(), 
     .inner_size(900.0, 600.0)
     .min_inner_size(400.0, 200.0)
     .decorations(false)
-    .background_color(tauri::webview::Color(12, 13, 17, 255))
+    .background_color(tauri::webview::Color(18, 18, 17, 255))
     .build()
     .map(|window| {
         let _ = window.set_focus();

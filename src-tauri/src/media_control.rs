@@ -696,3 +696,143 @@ pub async fn media_command(command: String) -> Result<bool, String> {
     .map_err(|error| error.to_string())?;
     operation.await.map_err(|error| error.to_string())
 }
+
+/// An app holding an active audio session on one endpoint.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioApp {
+    pid: u32,
+    name: String,
+    executable: String,
+    /// The endpoint id, as `audio_devices` reports it.
+    device: String,
+}
+
+/// The live peak of one endpoint, 0-100.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioLevel {
+    id: String,
+    peak: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioApps {
+    playing: Vec<AudioApp>,
+    recording: Vec<AudioApp>,
+}
+
+/// Every active endpoint of one flow, with its id.
+unsafe fn active_endpoints(
+    devices: &IMMDeviceEnumerator,
+    flow: windows::Win32::Media::Audio::EDataFlow,
+) -> Vec<(String, windows::Win32::Media::Audio::IMMDevice)> {
+    use windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    let Ok(collection) = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else {
+        return Vec::new();
+    };
+    let count = collection.GetCount().unwrap_or(0);
+    let mut result = Vec::new();
+    for index in 0..count {
+        let Ok(device) = collection.Item(index) else {
+            continue;
+        };
+        let Ok(raw) = device.GetId() else {
+            continue;
+        };
+        let id = raw.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        if !id.is_empty() {
+            result.push((id, device));
+        }
+    }
+    result
+}
+
+/// The apps playing or recording on any active endpoint, not only the
+/// default one: a call app can hold a microphone that is not the default.
+#[tauri::command]
+pub async fn audio_apps() -> Result<AudioApps, String> {
+    use windows::Win32::Media::Audio::eCapture;
+    crate::off_thread(|| {
+        let _apartment = crate::com::Apartment::multi_threaded();
+        unsafe {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|error| error.to_string())?;
+            let read = |flow| {
+                let mut apps: Vec<AudioApp> = Vec::new();
+                for (id, device) in active_endpoints(&devices, flow) {
+                    let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)
+                    else {
+                        continue;
+                    };
+                    let Ok(sessions) = manager.GetSessionEnumerator() else {
+                        continue;
+                    };
+                    for index in 0..sessions.GetCount().unwrap_or(0) {
+                        let Ok(control) = sessions.GetSession(index) else {
+                            continue;
+                        };
+                        if control.GetState().ok() != Some(AudioSessionStateActive) {
+                            continue;
+                        }
+                        let Ok(control2) = control.cast::<IAudioSessionControl2>() else {
+                            continue;
+                        };
+                        let pid = control2.GetProcessId().unwrap_or(0);
+                        if pid == 0 || apps.iter().any(|app| app.pid == pid && app.device == id) {
+                            continue;
+                        }
+                        let executable = process_path(pid);
+                        let name = std::path::Path::new(&executable)
+                            .file_stem()
+                            .map(|value| value.to_string_lossy().into_owned())
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or_else(|| format!("Process {pid}"));
+                        apps.push(AudioApp { pid, name, executable, device: id.clone() });
+                    }
+                }
+                apps.sort_by_key(|app| app.name.to_ascii_lowercase());
+                apps
+            };
+            Ok(AudioApps { playing: read(eRender), recording: read(eCapture) })
+        }
+    })
+    .await
+    .unwrap_or_else(|| Err("Could not read the apps using audio.".into()))
+}
+
+/// The current peak of every active endpoint. Polled by the Sound tool's
+/// level meters while it is open, so it reads nothing it does not need.
+#[tauri::command]
+pub async fn audio_levels() -> Result<Vec<AudioLevel>, String> {
+    use windows::Win32::Media::Audio::eCapture;
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    crate::off_thread(|| {
+        let _apartment = crate::com::Apartment::multi_threaded();
+        unsafe {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .map_err(|error| error.to_string())?;
+            let mut levels = Vec::new();
+            for flow in [eRender, eCapture] {
+                for (id, device) in active_endpoints(&devices, flow) {
+                    let peak = device
+                        .Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                        .and_then(|meter| meter.GetPeakValue())
+                        .unwrap_or(0.0);
+                    levels.push(AudioLevel {
+                        id,
+                        peak: (peak * 100.0).round().clamp(0.0, 100.0) as u32,
+                    });
+                }
+            }
+            Ok(levels)
+        }
+    })
+    .await
+    .unwrap_or_else(|| Err("Could not read audio levels.".into()))
+}

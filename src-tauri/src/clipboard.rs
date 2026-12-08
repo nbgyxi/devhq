@@ -463,12 +463,31 @@ mod win {
     }
 
     pub fn read_clipboard() -> Result<Option<Clip>, String> {
+        use windows::Win32::System::DataExchange::GetClipboardOwner;
+        use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
+        // Data an app renders only when asked is asked for with a message to
+        // that app, and the clipboard - one lock for the whole desktop - stays
+        // open the whole time. An owner that is not answering would hold every
+        // program's copy and paste for as long as it hangs, so it is not asked.
+        if let Ok(owner) = unsafe { GetClipboardOwner() } {
+            if !owner.0.is_null() && unsafe { IsHungAppWindow(owner) }.as_bool() {
+                crate::health::record("clipboard", "skipped a copy: the program that owns it is not responding");
+                return Ok(None);
+            }
+        }
         if !open_clipboard() {
             return Err("Windows would not hand over the clipboard.".into());
         }
+        let tracked = crate::health::native_started("reading the clipboard", false);
+        let started = std::time::Instant::now();
         let clip = read_open_clipboard();
         unsafe {
             let _ = CloseClipboard();
+        }
+        crate::health::native_finished(tracked);
+        let took = started.elapsed();
+        if took >= std::time::Duration::from_millis(500) {
+            crate::health::record("clipboard", format!("reading a copy held the clipboard for {} ms", took.as_millis()));
         }
         Ok(clip)
     }

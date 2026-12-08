@@ -41,7 +41,7 @@ window.wintHome = (() => {
    *  window. `read(ctx)` returns a card, or null when there is nothing to say. */
   const CATALOGUE = [
     { cat: "Disk & files", icon: "hard_drive", tone: "amber", items: [
-      { key: "disk", label: "Disk filling up", tool: "Disk Space Usage", source: "drives", read: readDisk },
+      { key: "disk", label: "Disk filling up", tool: "Disk space", source: "drives", read: readDisk },
     ] },
     { cat: "Network", icon: "network_check", tone: "teal", items: [
       { key: "hosts", label: "Hosts overrides", tool: "Hosts file", source: "hosts", read: readHosts },
@@ -147,8 +147,8 @@ window.wintHome = (() => {
       fact: pct, factTail: `used · ${gb(d.freeBytes)} free of ${gb(d.totalBytes)}`, bar: pct,
       detail: full.length > 1
         ? `${full.slice(1).map((x) => x.path.replace(/\\$/, "")).join(", ")} ${full.length > 2 ? "are" : "is"} over 90% as well.`
-        : "Disk Space Usage shows which folders are taking the room, one drill-down at a time.",
-      actions: [["Open Disk Space Usage", "hard_drive", "tool:disk-space", true]],
+        : "Disk space shows which folders are taking the room, one drill-down at a time.",
+      actions: [["Open Disk space", "hard_drive", "tool:disk-space", true]],
     });
   }
 
@@ -270,7 +270,7 @@ window.wintHome = (() => {
       source: "from the last project scan",
       fact: String(running.length), factTail: running.length === 1 ? "project running" : "projects running",
       detail: running.slice(0, 4).map((p) => p.name).join(", ") + (running.length > 4 ? ` and ${running.length - 4} more` : ""),
-      actions: [["Show them", "lan", "filter:running", true], ["Open Process Explorer", "lan", "tool:ports", false]],
+      actions: [["Show them", "lan", "filter:running", true], ["Open Processes and ports", "lan", "tool:ports", false]],
     });
   }
 
@@ -644,7 +644,7 @@ window.wintHome = (() => {
         <div class="home-setup-sub">WinT never starts a long job on its own. Each card below runs once you ask, and then keeps showing its last result here.</div></div>
         <button type="button" class="home-x" data-home-act="setup-done" title="Hide these">${icon("close")}</button></div>
       <div class="home-setup-grid">${[
-        ["var(--amber)", "hard_drive", "Scan a drive once", "Disk Space Usage shows what fills a drive. Home keeps the free-space figure on every look.", "Open Disk Space Usage", "tool:disk-space"],
+        ["var(--amber)", "hard_drive", "Scan a drive once", "Disk space shows what fills a drive. Home keeps the free-space figure on every look.", "Open Disk space", "tool:disk-space"],
         ["var(--accent)", "shield", "Investigate this PC", "Looks at what starts, runs and listens, and works out where anything odd came from. Nothing changes without your approval.", "Open PC Detective", "tool:security-audit"],
         ["var(--purple)", "folder_copy", "Point at a code folder", "Optional. Adds git status, running dev servers and detected tech for every project under it.", "Choose a folder", "choose-folder"],
         ["var(--teal)", "push_pin", "Pin what you use", "Any tool can sit in Favorites and the status bar: use the pin in its header, or the one beside it in search.", "Browse tools", "search"],

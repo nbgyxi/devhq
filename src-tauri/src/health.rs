@@ -677,11 +677,188 @@ pub fn watch(app: tauri::AppHandle) {
                             format!("the window answers again after {} ms", since.elapsed().as_millis()),
                         );
                     }
+                    // Only with the drawing thread answering: every pulse
+                    // reaches Rust through it, so while it is stuck every page
+                    // would look stuck too, and the report above already
+                    // covers that.
+                    check_pages(&app);
                 }
             }
         })
         .ok();
 }
+
+/// Each page's own pulse, by webview label.
+///
+/// The watchdog above asks the native drawing thread, and that thread can be
+/// perfectly healthy while a page is not: a script that spends seconds in one
+/// render leaves the window frame answering, moving and repainting, and the
+/// page inside it dead to every click. That froze a Workspace window while an
+/// agent streamed into it, and the log had nothing to say about it. So every
+/// page also says, once a second, that its own event loop is turning, and a
+/// visible page that stops saying so is written down by name.
+struct Page {
+    page: String,
+    at: Instant,
+    visible: bool,
+    stuck_since: Option<Instant>,
+    reported: Option<Instant>,
+}
+static PAGES: Mutex<Option<HashMap<String, Page>>> = Mutex::new(None);
+static LAST_PAGE_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
+/// A pulse is due every second; three missed is a page that is not answering.
+const PAGE_STUCK: Duration = Duration::from_secs(3);
+/// One stretch of script this long is worth a line even when the page came
+/// back by itself: it is the same fault, caught before it got worse.
+const PAGE_SLOW_MS: u64 = 1_000;
+
+/// A pulse from a page. `busiest_ms` and `busy_ms` are the longest single task
+/// the page ran since its last pulse and all of its long tasks together.
+pub fn page_pulse(label: &str, page: String, visible: bool, busiest_ms: u64, busy_ms: u64) {
+    let mut line = None;
+    {
+        let mut guard = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        let pages = guard.get_or_insert_with(HashMap::new);
+        let entry = pages.entry(label.to_string()).or_insert_with(|| Page {
+            page: page.clone(),
+            at: Instant::now(),
+            visible,
+            stuck_since: None,
+            reported: None,
+        });
+        if let Some(since) = entry.stuck_since.take() {
+            entry.reported = None;
+            line = Some((
+                "page recovered",
+                format!(
+                    "{label} ({page}) answers again after {} ms — its longest task was {busiest_ms} ms",
+                    since.elapsed().as_millis()
+                ),
+            ));
+        } else if busiest_ms >= PAGE_SLOW_MS {
+            line = Some((
+                "slow page",
+                format!(
+                    "{label} ({page}) ran one task for {busiest_ms} ms ({busy_ms} ms of long tasks since its last pulse) — last thing the UI said: {}",
+                    last_note()
+                ),
+            ));
+        }
+        entry.page = page;
+        entry.at = Instant::now();
+        entry.visible = visible;
+    }
+    if let Some((kind, text)) = line {
+        record(kind, text);
+    }
+}
+
+/// Run by the watchdog once a second while the drawing thread is answering.
+fn check_pages(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    // A long gap since the last check means the watchdog itself was not
+    // running - the machine slept, or the drawing thread was stuck - and no
+    // page could have pulsed in it. Start every page's clock again rather than
+    // report them all.
+    let gap = {
+        let mut last = LAST_PAGE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+        let gap = last.map(|at| at.elapsed());
+        *last = Some(Instant::now());
+        gap
+    };
+    // Newly stuck pages, and every stuck page when a "still" line is due.
+    let mut fresh: Vec<String> = Vec::new();
+    let mut still: Vec<String> = Vec::new();
+    let mut visible = 0usize;
+    let mut longest = Duration::ZERO;
+    {
+        let mut guard = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(pages) = guard.as_mut() else { return };
+        pages.retain(|label, _| app.get_webview(label).is_some());
+        if gap.map_or(true, |gap| gap >= PAGE_STUCK) {
+            for page in pages.values_mut() {
+                page.at = Instant::now();
+            }
+            return;
+        }
+        let mut stuck = 0usize;
+        let mut due = false;
+        for (label, page) in pages.iter_mut() {
+            // A hidden or minimised page has its timers throttled by the
+            // engine; silence from it is expected, not a fault.
+            if !page.visible {
+                continue;
+            }
+            visible += 1;
+            if page.at.elapsed() < PAGE_STUCK {
+                continue;
+            }
+            stuck += 1;
+            let since = *page.stuck_since.get_or_insert_with(|| {
+                fresh.push(format!("{label} ({})", page.page));
+                page.at
+            });
+            longest = longest.max(since.elapsed());
+            if page.reported.map_or(true, |at| at.elapsed() >= STILL_STUCK) {
+                due = true;
+            }
+            still.push(format!("{label} {} s", since.elapsed().as_secs()));
+        }
+        if due {
+            for page in pages.values_mut().filter(|page| page.stuck_since.is_some()) {
+                page.reported = Some(Instant::now());
+            }
+        } else {
+            still.clear();
+        }
+        // Every visible page at once is the episode this was written for: not
+        // one page's script, but something all of them go through.
+        if stuck == 0 || stuck < visible {
+            visible = 0;
+        }
+    }
+    let all = visible > 0;
+    if !fresh.is_empty() {
+        // One line per episode, not one per page per tick: the list of who is
+        // stuck is the fact, and what was stuck around them is the cause.
+        record(
+            "PAGE STUCK",
+            format!(
+                "{} — {} — the native window answers — last thing the UI said: {} — blocking calls: {} — in flight: {}",
+                fresh.join(", "),
+                if all { "EVERY visible page at once" } else { "not every page" },
+                last_note(),
+                native_summary(),
+                in_flight_summary()
+            ),
+        );
+        record("page context", crate::freeze_probe::surroundings(app));
+    } else if !still.is_empty() {
+        record("pages still stuck", still.join(", "));
+    }
+    // Long enough to be the freeze that ends with the user killing WinT, and
+    // not more often than a set of dumps is worth.
+    static LAST_DUMP: Mutex<Option<Instant>> = Mutex::new(None);
+    if all && longest >= PAGE_DUMP_AFTER {
+        let mut last = LAST_DUMP.lock().unwrap_or_else(|e| e.into_inner());
+        if last.map_or(true, |at| at.elapsed() >= DUMP_EVERY) {
+            *last = Some(Instant::now());
+            drop(last);
+            record("page context", crate::freeze_probe::surroundings(app));
+            match crate::freeze_probe::capture() {
+                Ok(dir) => record(
+                    "dump",
+                    format!("pages stuck {} s — dumping WinT, its WebView2 engine and Explorer to {}", longest.as_secs(), dir.display()),
+                ),
+                Err(e) => record("dump", format!("could not start the dump helper: {e}")),
+            }
+        }
+    }
+}
+/// How long every page has to be stuck before dumps are taken.
+const PAGE_DUMP_AFTER: Duration = Duration::from_secs(10);
+/// At most one set of dumps this often.
+const DUMP_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// What the App health page shows.
 #[derive(serde::Serialize)]

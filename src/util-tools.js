@@ -487,7 +487,7 @@ const UTIL_TOOLS = [
       const body = m === "Minify" ? r.text.replace(/>\s+</g, "><").replace(/\n\s*/g, " ").trim() : r.text;
       return { blocks: [
         { title: r.issues.length ? "Repaired" : "Already well-formed", note: `${r.nodes} elements`, text: r.issues.length ? r.issues.map(x => "· " + x).join("\n") : "· nothing needed fixing", headStyle: r.issues.length ? "background:rgba(242,181,68,.14);color:#f2b544" : "background:rgba(63,202,127,.12);color:#3fca7f", bodyStyle: "color:#e8d3a8" },
-        { title: m === "Minify" ? "Minified" : "Well-formed", note: "browser-equivalent parse", text: body, headStyle: "background:rgba(109,139,255,.14);color:#6d8bff", bodyStyle: "color:#e8eaf0" },
+        { title: m === "Minify" ? "Minified" : "Well-formed", note: "browser-equivalent parse", text: body, headStyle: "background:color-mix(in srgb,var(--accent) 14%,transparent);color:#6d8bff", bodyStyle: "color:#e8eaf0" },
       ] }; } },
   { id: "csv", cat: "Data formats", name: "CSV ⇄ JSON", icon: "table", tag: "RFC 4180", hint: "quoted fields handled properly",
     keywords: "csv tsv table tabular json convert columns rows header delimiter comma tab quoted spreadsheet excel sheet import export data",
@@ -1057,6 +1057,7 @@ function catalog() {
     name: tool.name,
     icon: tool.icon,
     hint: tool.hint,
+    cat: tool.cat,
     keywords: tool.keywords || `${tool.tag || ""} ${tool.cat || ""}`,
   }));
 }

@@ -1,7 +1,11 @@
 (() => {
 const invoke = window.__TAURI__.core.invoke;
 const listen = window.__TAURI__.event.listen;
-const ds = { host: null, drives: [], drive: null, path: "", items: [], scanning: false, scanId: null, scanToken: "", history: [], skipped: 0, error: "", wired: false, loadingDrives: false };
+const ds = { host: null, drives: [], drive: null, path: "", items: [], scanning: false, scanId: null, scanToken: "", history: [], skipped: 0, measured: 0, total: 0, error: "", wired: false, loadingDrives: false };
+// The treemap draws this many of the largest areas; the rest share one tile.
+// A folder of thousands of files otherwise means thousands of buttons redrawn
+// on every result, which is what froze the window.
+const MAX_TILES = 300;
 const TRANSFER_KEY = "wint.disk-space.popout.v1";
 let popoutHandoff = false;
 let leavePrompt = null;
@@ -18,13 +22,18 @@ try {
 const icon = (name) => window.wintShell?.icon(name) || `<span class="ms">${name}</span>`;
 const esc = (value) => window.wintShell?.esc(value) || String(value ?? "");
 const dirty = () => window.wintShell?.markDirty("disk-space");
+let transferTimer = 0;
 function saveTransfer() {
+  if (!popoutHandoff || transferTimer) return;
+  transferTimer = setTimeout(() => { transferTimer = 0; writeTransfer(); }, 400);
+}
+function writeTransfer() {
   if (!popoutHandoff) return;
   try {
     localStorage.setItem(TRANSFER_KEY, JSON.stringify({ savedAt: Date.now(), state: {
       drives: ds.drives, drive: ds.drive, path: ds.path, items: ds.items,
       scanning: ds.scanning, scanId: ds.scanId, scanToken: ds.scanToken,
-      history: ds.history, skipped: ds.skipped, error: ds.error,
+      history: ds.history, skipped: ds.skipped, measured: ds.measured, total: ds.total, error: ds.error,
     } }));
   } catch (_) { /* The pop-out can still open with an empty state. */ }
 }
@@ -79,22 +88,76 @@ async function wire() {
   await listen("disk-space:item", ({ payload }) => {
     if (!ds.scanning || payload.token !== ds.scanToken) return;
     if (ds.scanId === null) ds.scanId = payload.scanId;
-    ds.items.push(payload.item);
-    ds.items.sort((a, b) => b.bytes - a.bytes);
-    window.wintWork?.updateWork("disk-scan", `${ds.items.length} areas measured · ${bytes(ds.items.reduce((n, x) => n + x.bytes, 0))}`);
+    // Kept sorted by insertion: re-sorting the whole list on every result is
+    // quadratic over a folder of thousands of files.
+    const item = payload.item;
+    let low = 0, high = ds.items.length;
+    while (low < high) { const mid = (low + high) >> 1; if (ds.items[mid].bytes >= item.bytes) low = mid + 1; else high = mid; }
+    ds.items.splice(low, 0, item);
+    ds.skipped += payload.skipped || 0;
+    ds.measured = Math.max(ds.measured, payload.measured || 0);
+    ds.total = payload.total || ds.total;
+    window.wintWork?.updateWork("disk-scan", progressLine());
     dirty();
     saveTransfer();
   });
   await listen("disk-space:done", ({ payload }) => {
     if (!ds.scanning || payload.token !== ds.scanToken) return;
-    ds.scanning = false;
-    ds.scanId = payload.scanId;
-    ds.error = payload.error || "";
-    if (payload.result) { ds.items = payload.result.children; ds.path = payload.result.path; ds.skipped = payload.result.skipped; }
-    window.wintWork?.endWork("disk-scan");
-    dirty();
-    saveTransfer();
+    finish(payload);
   });
+}
+
+function progressLine() {
+  const size = bytes(ds.items.reduce((n, x) => n + x.bytes, 0));
+  return ds.total ? `${ds.measured} / ${ds.total} areas measured · ${size}` : `${ds.items.length} areas measured · ${size}`;
+}
+
+/** The scan has ended, by its own event or because the backend said so. */
+function finish(done) {
+  ds.scanning = false;
+  ds.scanId = done.scanId ?? ds.scanId;
+  ds.error = done.error || "";
+  if (done.result) {
+    ds.items = done.result.children;
+    ds.path = done.result.path;
+    ds.skipped = done.result.skipped;
+    ds.measured = ds.total = done.result.children.length;
+  }
+  window.wintWork?.endWork("disk-scan");
+  dirty();
+  saveTransfer();
+  // "Unaccounted" is the drive's used space minus what was measured, so it
+  // must be worked out from the drive as it is now, not as it was when the
+  // drive list was read before the scan.
+  if (done.result && ds.drive && samePath(ds.path, ds.drive.path)) refreshDrives();
+}
+
+async function refreshDrives() {
+  try {
+    const drives = await invoke("disk_space_drives");
+    if (!Array.isArray(drives)) return;
+    ds.drives = drives;
+    if (ds.drive) ds.drive = drives.find((drive) => drive.path === ds.drive.path) || ds.drive;
+    dirty();
+  } catch (_) { /* The sizes read before the scan stay in use. */ }
+}
+
+// Events can be missed: a pop-out still loading when the scan ended, or a
+// window that took over a scan from another. While a scan is shown as running,
+// the backend is asked every two seconds whether it really is, so the tool can
+// never sit on "Scanning" after the scan has gone.
+let watchTimer = 0;
+function watchScan() {
+  if (watchTimer) return;
+  watchTimer = setInterval(async () => {
+    if (!ds.scanning) { clearInterval(watchTimer); watchTimer = 0; return; }
+    const token = ds.scanToken;
+    let status;
+    try { status = await invoke("disk_space_scan_status", { token }); } catch (_) { return; }
+    if (!ds.scanning || token !== ds.scanToken) return;
+    if (status.done) return finish(status.done);
+    if (!status.known) finish({ error: "This scan is no longer running: another scan was started, or WinT was restarted. Choose the folder again to scan it." });
+  }, 2000);
 }
 
 async function scan(path, push = true) {
@@ -108,10 +171,11 @@ async function scan(path, push = true) {
     window.wintWork?.endWork("disk-scan");
   }
   if (push && ds.path) ds.history.push(ds.path);
-  ds.path = path; ds.items = []; ds.skipped = 0; ds.error = ""; ds.scanning = true; ds.scanId = null;
+  ds.path = path; ds.items = []; ds.skipped = 0; ds.measured = 0; ds.total = 0; ds.error = ""; ds.scanning = true; ds.scanId = null;
   ds.scanToken = `${Date.now()}-${Math.random()}`;
-  window.wintWork?.beginWork("disk-scan", `Scanning ${path}`, "measuring folders as they appear");
+  window.wintWork?.beginWork("disk-scan", `Scanning ${path}`, "listing what is in it");
   dirty();
+  watchScan();
   try { const id = await invoke("disk_space_scan_start", { path, token: ds.scanToken }); if (ds.scanId === null) ds.scanId = id; }
   catch (error) { ds.scanning = false; ds.error = String(error); window.wintWork?.endWork("disk-scan"); dirty(); }
 }
@@ -134,8 +198,8 @@ function confirmLeave() {
     ? window.wintConfirm({
         title: "Stop scanning this drive?",
         message: canPopOut
-          ? "Disk Space Usage is still measuring folders. Keep it open in its own window, stay here, or stop the scan."
-          : "Disk Space Usage is still measuring folders. Leaving now will stop the scan and discard its unfinished results.",
+          ? "Disk space is still measuring folders. Keep it open in its own window, stay here, or stop the scan."
+          : "Disk space is still measuring folders. Leaving now stops the scan and discards its unfinished results.",
         confirmLabel: "Stop and leave",
         cancelLabel: "Keep scanning",
         alternateLabel: canPopOut ? "Pop out & continue" : "",
@@ -171,6 +235,7 @@ function choose(path) {
 // the file system's own tables, folders this account is denied - and a
 // treemap that leaves it out makes the drive look emptier than it is.
 const UNKNOWN_PATH = "?";
+const REST_PATH = "?rest";
 const samePath = (a, b) => String(a || "").replace(/[\\/]+$/, "").toLowerCase() === String(b || "").replace(/[\\/]+$/, "").toLowerCase();
 function unaccounted(measured) {
   if (ds.scanning || !ds.drive || !samePath(ds.path, ds.drive.path)) return 0;
@@ -184,9 +249,14 @@ function render() {
   if (!ds.host) return;
   const measured = ds.items.reduce((sum, item) => sum + item.bytes, 0);
   const unknown = unaccounted(measured);
-  const shown = unknown
-    ? [...ds.items, { path: UNKNOWN_PATH, name: "Unaccounted", bytes: unknown, isDir: false }].sort((a, b) => b.bytes - a.bytes)
-    : ds.items;
+  const largest = ds.items.slice(0, MAX_TILES);
+  const rest = ds.items.slice(MAX_TILES);
+  const restBytes = rest.reduce((sum, item) => sum + item.bytes, 0);
+  const shown = [
+    ...largest,
+    ...(rest.length ? [{ path: REST_PATH, name: `${rest.length} smaller items`, bytes: restBytes, isDir: false }] : []),
+    ...(unknown ? [{ path: UNKNOWN_PATH, name: "Unaccounted", bytes: unknown, isDir: false }] : []),
+  ].sort((a, b) => b.bytes - a.bytes);
   const rects = treemap(shown);
   const driveOptions = ds.drives.map((drive) => `<button type="button" class="disk-drive" data-disk-drive="${esc(drive.path)}">
     <span>${icon("hard_drive")}<strong>${esc(drive.label)}</strong></span><b>${bytes(drive.totalBytes - drive.freeBytes)} used</b>
@@ -194,6 +264,10 @@ function render() {
   const tiles = shown.map((item, index) => {
     const rect = rects.get(item.path) || { x: 0, y: 0, width: 0, height: 0 };
     const tiny = rect.width * rect.height < 80;
+    if (item.path === REST_PATH) {
+      return `<div class="disk-tile disk-unknown${tiny ? " tiny" : ""}" style="left:${rect.x}%;top:${rect.y}%;width:${rect.width}%;height:${rect.height}%" title="${esc(item.name)} that are not drawn one by one · ${bytes(item.bytes)}">
+      <span>${icon("more_horiz")}<strong>${esc(item.name)}</strong></span><b>${bytes(item.bytes)}</b></div>`;
+    }
     if (item.path === UNKNOWN_PATH) {
       return `<div class="disk-tile disk-unknown${tiny ? " tiny" : ""}" style="left:${rect.x}%;top:${rect.y}%;width:${rect.width}%;height:${rect.height}%" title="Used on the drive but not found by the scan: pagefile, hibernation file, shadow copies, file system tables and folders Windows would not let this account read · ${bytes(item.bytes)}">
       <span>${icon("help")}<strong>Unaccounted</strong></span><b>${bytes(item.bytes)}</b></div>`;
@@ -201,8 +275,8 @@ function render() {
     return `<button class="disk-tile tone-${index % 8}${tiny ? " tiny" : ""}" style="left:${rect.x}%;top:${rect.y}%;width:${rect.width}%;height:${rect.height}%" type="button" data-disk-path="${esc(item.path)}" data-disk-dir="${item.isDir}" title="${esc(item.path)} · ${bytes(item.bytes)}">
       <span>${icon(item.isDir ? "folder" : "draft")}<strong>${esc(item.name)}</strong></span><b>${bytes(item.bytes)}</b></button>`;
   }).join("");
-  ds.host.innerHTML = `<header class="tool-head"><button class="btn back tool-back" type="button" data-open-tool="overview">${icon("arrow_back")}Back</button><span class="tool-plate">${icon("hard_drive")}</span><span class="tool-title"><strong>Disk Space Usage</strong><small>choose a drive, then click any folder to drill down</small></span><button class="tool-popout" type="button" data-popout-tool="disk-space"></button><button class="tool-pin" type="button" data-pin-tool="disk-space"></button><button class="tool-close" type="button" data-open-tool="overview">${icon("close")}</button></header>
-    ${!ds.drive ? `<section class="disk-choose"><div><span class="disk-hero">${icon("donut_large")}</span><h2>Choose one drive to scan</h2><p>Nothing is read until you choose. Areas will appear in the diagram while the scan is still running.</p></div><div class="disk-drives">${driveOptions || (ds.loadingDrives ? `<div class="disk-loading">${icon("progress_activity")}<span><strong>Reading available drives…</strong><small>Asking Windows which local disks are ready.</small></span></div>` : `<div class="disk-empty"><p>${esc(ds.error || "No fixed or removable drives were found.")}</p><button class="btn" type="button" data-disk-retry>${icon("refresh")}Retry</button></div>`)}</div></section>` : `<section class="disk-work"><div class="disk-toolbar"><button class="btn" data-disk-back ${ds.history.length ? "" : "disabled"}>${icon("arrow_upward")}Up</button><span class="disk-path mono">${esc(ds.path)}</span><span class="disk-total">${ds.scanning ? `${icon("progress_activity")} Scanning · ` : ""}${ds.items.length} items · ${bytes(measured)}${unknown ? ` · ${bytes(unknown)} unaccounted` : ""}</span><button class="btn" data-disk-change>${icon("swap_horiz")}Drive</button></div>
+  ds.host.innerHTML = `<header class="tool-head"><button class="btn back tool-back" type="button" data-open-tool="overview">${icon("arrow_back")}Back</button><span class="tool-plate">${icon("hard_drive")}</span><span class="tool-title">${window.wintShell?.sectionName?.("disk-space") ? `<span class="tool-crumb" data-section="windows">${esc(window.wintShell.sectionName("disk-space"))}<i aria-hidden="true">\u203a</i></span>` : ""}<strong>Disk space</strong><small>choose a drive, then click any folder to drill down</small></span><button class="tool-popout" type="button" data-popout-tool="disk-space"></button><button class="tool-pin" type="button" data-pin-tool="disk-space"></button><button class="tool-close" type="button" data-open-tool="overview">${icon("close")}</button></header>
+    ${!ds.drive ? `<section class="disk-choose"><div><span class="disk-hero">${icon("donut_large")}</span><h2>Choose one drive to scan</h2><p>Nothing is read until you choose. Areas will appear in the diagram while the scan is still running.</p></div><div class="disk-drives">${driveOptions || (ds.loadingDrives ? `<div class="disk-loading">${icon("progress_activity")}<span><strong>Reading available drives…</strong><small>Asking Windows which local disks are ready.</small></span></div>` : `<div class="disk-empty"><p>${esc(ds.error || "No fixed or removable drives were found.")}</p><button class="btn" type="button" data-disk-retry>${icon("refresh")}Retry</button></div>`)}</div></section>` : `<section class="disk-work"><div class="disk-toolbar"><button class="btn" data-disk-back ${ds.history.length ? "" : "disabled"}>${icon("arrow_upward")}Up</button><span class="disk-path mono">${esc(ds.path)}</span><span class="disk-total">${ds.scanning ? `${icon("progress_activity")} Scanning · ${ds.total ? `${ds.measured} / ${ds.total} · ` : "listing · "}` : ""}${ds.items.length} items · ${bytes(measured)}${unknown ? ` · ${bytes(unknown)} unaccounted` : ""}</span><button class="btn" data-disk-change>${icon("swap_horiz")}Drive</button></div>
       ${ds.error ? `<div class="disk-error">${icon("error")} ${esc(ds.error)}</div>` : ""}
       <div class="disk-treemap ${ds.scanning ? "scanning" : ""}">${tiles}${!ds.scanning && !tiles ? `<div class="disk-empty">This folder is empty, or its contents could not be read.</div>` : ""}</div>
       <footer class="disk-foot"><span>${icon("mouse")}Click a folder to open it</span><span>${icon("right_click")}Right-click any area to show it in Files or Explorer</span>${ds.skipped ? `<span>${icon("warning")}${ds.skipped} protected areas skipped</span>` : ""}${ds.scanning ? `<span class="disk-scan-status"><i></i>Measuring ${esc(ds.path)}</span>` : ""}</footer></section>`}`;
@@ -211,7 +285,7 @@ function render() {
   if (pin) {
     const on = !!window.wintShell?.isToolPinned?.("disk-space");
     pin.classList.toggle("on", on); pin.setAttribute("aria-pressed", String(on));
-    pin.innerHTML = `${icon("push_pin")}${on ? "Pinned" : "Pin to dock"}`;
+    pin.innerHTML = `${icon("push_pin")}${on ? "Pinned" : "Pin"}`;
   }
   if (pop) {
     const out = !!window.wintShell?.isToolPopped?.("disk-space");
@@ -276,13 +350,23 @@ function mount(host) {
     document.body.appendChild(menu);
     setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
   });
+  resumeScan();
   render();
 }
 
-function exportState(){return {drives:ds.drives,drive:ds.drive,path:ds.path,items:ds.items,scanning:ds.scanning,scanId:ds.scanId,scanToken:ds.scanToken,history:ds.history,skipped:ds.skipped,error:ds.error};}
-// `scanning` joins `loadingDrives` here for the same reason: it describes a
-// scan running in a webview that has gone, whose progress events can never
-// arrive, so restoring it true shows a scan that will never finish.
-function importState(state){if(!state)return;Object.assign(ds,state,{host:ds.host,wired:ds.wired,loadingDrives:false,scanning:false});if(ds.host)render();}
+/** A scan handed over from another window: show it as running, listen for
+ *  it, and let the backend say whether it still is. */
+function resumeScan() {
+  if (!ds.scanning) return;
+  window.wintWork?.beginWork("disk-scan", `Scanning ${ds.path}`, progressLine());
+  if (!ds.wired) wire();
+  watchScan();
+}
+
+function exportState(){return {drives:ds.drives,drive:ds.drive,path:ds.path,items:ds.items,scanning:ds.scanning,scanId:ds.scanId,scanToken:ds.scanToken,history:ds.history,skipped:ds.skipped,measured:ds.measured,total:ds.total,error:ds.error};}
+// A restored scan stays "running" only until the backend is asked: the scan
+// may still be going (its events carry the same token), may have finished
+// while no window listened, or may be gone. watchScan finds out which.
+function importState(state){if(!state)return;Object.assign(ds,state,{host:ds.host,wired:ds.wired,loadingDrives:false});if(ds.host){resumeScan();render();}}
 window.wintDiskSpace = { mount, render, opened, confirmLeave, preparePopout, exportState, importState };
 })();
