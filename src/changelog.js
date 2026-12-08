@@ -16,6 +16,16 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.16",
+      title: "Screenshot says what it did",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Screenshot opens on the shortcut that puts a screenshot on the clipboard, in large type, with Take one and Take and edit beside it."],
+        ["better", "The explanation cards are gone; the shortcuts are listed under To the clipboard and Take and edit, and Magnifier is one button that applies at once."],
+        ["fix", "Screenshot had no status line, so a shortcut request, a failed screenshot or a magnifier setting that did not save went unreported. A footer now shows it."],
+      ],
+    },
+    {
       version: "0.200.15",
       title: "Repair results stay in the footer",
       date: "2026-12-08",

@@ -584,7 +584,8 @@
   }
   function shotPick(id, binding) {
     shotSetRecording(null);
-    invoke("screenshot_binding_request", { id, binding }).catch(() => {});
+    lastStatus = { tool: "screenshot", message: binding ? `Asked Windows for ${binding.split("+").map(shotKeyName).join("+")}.` : "Shortcut removed.", tone: "" };
+    invoke("screenshot_binding_request", { id, binding }).catch((error) => status(String(error), "bad"));
     // Drawn straight away; the shell's answer redraws it with the real state.
     shotState.slots = shotState.slots.map((slot) => ({
       ...slot,
@@ -656,56 +657,24 @@
         ${slot.binding && !recording ? `<button type="button" class="shot-clear" data-shot-clear="${esc(slot.id)}" title="Remove this shortcut">${icon("close")}</button>` : ""}
         ${suggestions}${refused}</div>`;
     };
-    const slots = (edit) => shotState.slots.filter((slot) => slot.edit === edit).map(slotRow).join("") || '<div class="shot-unbound">Loading shortcuts…</div>';
+    const slots = (edit) => shotState.slots.filter((slot) => slot.edit === edit).map(slotRow).join("") || skelRows([edit ? "Edit shortcut" : "Clipboard shortcut"]);
     const usesPrintScreen = shotState.slots.some((slot) => String(slot.binding || "").split("+").includes("PrintScreen"));
-    host.innerHTML = header(tool, `<style>
-      .shot-page{max-width:760px;margin:0;padding:28px 24px;display:grid;gap:14px}
-      .shot-card{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg1)}
-      .shot-card>.ms{font-size:28px;color:var(--accent);grid-row:span 2}
-      .shot-card strong{display:block;font-size:14px;margin-bottom:4px}
-      .shot-card>div>small{display:block;color:var(--dim);font-size:12.5px;line-height:1.45}
-      .shot-card>.btn{align-self:start}
-      .shot-slots{grid-column:2/-1;display:grid;gap:6px;margin-top:8px}
-      .shot-slot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg2)}
-      .shot-slot.refused{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--red) 55%,transparent)}
-      .shot-slot-label{width:80px;font-size:12px;color:var(--dim2)}
-      .shot-binding{min-width:170px;min-height:28px;display:inline-flex;align-items:center;padding:3px 10px;border:1px solid var(--line);border-radius:7px;background:var(--bg1);color:var(--text);cursor:pointer}
-      .shot-binding:hover{border-color:var(--accent)}
-      .shot-slot.recording .shot-binding{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
-      .shot-waiting{font-size:12.5px;color:var(--accent);animation:shot-blink 1s ease-in-out infinite}
-      @keyframes shot-blink{50%{opacity:.45}}
-      .shot-clear{display:grid;place-items:center;width:26px;height:26px;border-radius:6px;color:var(--dim)}
-      .shot-clear:hover{background:var(--bg3);color:var(--text)}
-      .shot-clear .ms{font-size:16px}
-      .shot-combo{display:inline-flex;gap:3px}
-      .shot-page kbd{font:11.5px ui-monospace,Consolas,monospace;padding:2px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--bg2);color:var(--text)}
-      .shot-unbound{font-size:12px;color:var(--dim2)}
-      .shot-suggest{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 0 2px 88px}
-      .shot-suggest small{flex-basis:100%;font-size:12px;color:var(--dim)}
-      .shot-suggest button{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg1);cursor:pointer}
-      .shot-suggest button:hover{border-color:var(--accent)}
-      .shot-moves{font-size:11px;color:var(--amber)}
-      .shot-cancel{font-size:12px;color:var(--dim)}
-      .shot-refused{flex-basis:100%;display:flex;gap:6px;align-items:flex-start;padding:2px 0 2px 88px;font-size:12px;line-height:1.4;color:var(--red)}
-      .shot-refused .ms{font-size:15px}
-      .shot-note{color:var(--dim);font-size:12.5px;line-height:1.5}
-      .shot-option{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:6px 16px;padding:14px 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg1);cursor:pointer}
-      .shot-option>.ms{font-size:24px;color:var(--accent)}
-      .shot-option strong{display:block;font-size:13.5px;margin-bottom:2px}
-      .shot-option small{display:block;color:var(--dim);font-size:12.5px;line-height:1.45}
-      .shot-option input{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
-      .shot-warn{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;padding:12px 16px;border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--amber) 8%,var(--bg1));font-size:12.5px;line-height:1.45}
-      .shot-warn>.ms{color:var(--amber);font-size:22px}
-      @media (max-width:560px){.shot-card,.shot-warn{grid-template-columns:auto 1fr}.shot-card>.btn,.shot-warn .btn{grid-column:1/-1}.shot-slots{grid-column:1/-1}.shot-suggest,.shot-refused{padding-left:0}}
-    </style><div class="shot-page">
-      <section class="shot-card">${icon("screenshot_region")}<div><strong>Screenshot to the clipboard</strong><small>Drag over the part you want and let go - it is on the clipboard, ready to paste. A click without dragging takes the whole screen; Esc or a right-click cancels.</small></div><button class="btn" type="button" data-shot="clip">${icon("content_copy")}Take one</button><div class="shot-slots">${slots(false)}</div></section>
-      <section class="shot-card">${icon("edit")}<div><strong>Screenshot and edit</strong><small>The same drag, then the picture opens in an editor: crop it, point at things with arrows and circles, highlight, add text - then Copy or Save to Pictures\\Screenshots.</small></div><button class="btn" type="button" data-shot="edit">${icon("edit")}Take and edit</button><div class="shot-slots">${slots(true)}</div></section>
-      <label class="shot-option">${icon("zoom_in")}<div><strong>Magnifier while selecting</strong><small>A close-up of the pixels under the pointer follows it while you select, with the exact pixel framed, so an edge can be hit to the pixel.</small></div><input type="checkbox" data-shot-magnifier${shotState.magnifier !== false ? " checked" : ""}></label>
+    const clipKeys = shotState.slots.filter((slot) => !slot.edit && slot.binding && !slot.error).map((slot) => slot.binding.split("+").map(shotKeyName).join("+"));
+    const magnifier = shotState.magnifier !== false;
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main shot-page">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong${shotState.slots.length ? "" : ' class="is-loading"'}>${!shotState.slots.length ? "Reading shortcuts" : clipKeys.length ? esc(clipKeys.join(", ")) : "No shortcut set"}</strong><span>Drag over part of the screen and it is on the clipboard. A click takes the whole screen; Esc or a right-click cancels.</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-shot="clip">${icon("content_copy")}Take one</button><button class="btn" type="button" data-shot="edit" title="The same drag, then an editor to crop, add arrows, circles, highlights and text, and copy or save">${icon("edit")}Take and edit</button></div></section>
+      <h3 class="tool-heading">To the clipboard</h3>
+      <div class="shot-slots">${slots(false)}</div>
+      <h3 class="tool-heading">Take and edit</h3>
+      <div class="shot-slots">${slots(true)}</div>
+      <h3 class="tool-heading">While selecting</h3>
+      <div class="tool-options"><button type="button" class="${magnifier ? "on" : ""}" data-shot-magnifier aria-pressed="${magnifier}" title="A close-up of the pixels under the pointer, with the exact pixel framed">${icon("zoom_in")}Magnifier</button></div>
       ${usesPrintScreen && shotState.printScreenTaken ? `<section class="shot-warn">${icon("warning")}<span>Windows is set to open its own Snipping Tool on Print Screen. If Print Screen opens that instead of WinT, turn off <strong>Use the Print screen key to open screen capture</strong>.</span><button class="btn" type="button" data-shot-settings>${icon("open_in_new")}Open setting</button></section>` : ""}
-      <p class="shot-note">Click a shortcut to change it. Every shortcut works from anywhere, with WinT in front or not, and also shows under Settings → Hotkeys. Two programs cannot share a shortcut: whichever claims it first keeps it.</p>
-    </div>`);
+    </div>${foot("Click a shortcut, then press the keys. Every shortcut works from anywhere and also shows under Settings, Hotkeys.")}</div>`);
     for (const button of host.querySelectorAll("[data-shot]")) {
-      button.addEventListener("click", () => invoke("screenshot_start", { edit: button.dataset.shot === "edit", delayMs: 250 }).catch(() => {}));
+      button.addEventListener("click", () => invoke("screenshot_start", { edit: button.dataset.shot === "edit", delayMs: 250 })
+        .then(() => status(button.dataset.shot === "edit" ? "Screenshot to edit started." : "Screenshot started."))
+        .catch((error) => status(String(error), "bad")));
     }
     for (const button of host.querySelectorAll("[data-shot-record]")) {
       button.addEventListener("click", () => {
@@ -721,14 +690,17 @@
       button.addEventListener("click", () => shotPick(button.dataset.shotClear, ""));
     }
     host.querySelector("[data-shot-cancel]")?.addEventListener("click", () => { shotSetRecording(null); renderScreenshot(tool); });
-    host.querySelector("[data-shot-settings]")?.addEventListener("click", () => invoke("screenshot_open_print_screen_setting").catch(() => {}));
-    host.querySelector("[data-shot-magnifier]")?.addEventListener("change", (event) => {
-      const on = event.target.checked;
+    host.querySelector("[data-shot-settings]")?.addEventListener("click", () => invoke("screenshot_open_print_screen_setting").then(() => status("Opened the Print Screen setting.")).catch((error) => status(String(error), "bad")));
+    host.querySelector("[data-shot-magnifier]")?.addEventListener("click", () => {
+      const on = shotState.magnifier === false;
       shotState = { ...shotState, magnifier: on };
+      lastStatus = { tool: "screenshot", message: on ? "Magnifier on." : "Magnifier off.", tone: "ok" };
+      renderScreenshot(tool);
       // Saved by the backend, which answers with screenshot:bindings; a failed
-      // save puts the box back so it never claims a setting that did not stick.
-      invoke("screenshot_magnifier_set", { on }).catch(() => {
+      // save puts it back so it never claims a setting that did not stick.
+      invoke("screenshot_magnifier_set", { on }).catch((error) => {
         shotState = { ...shotState, magnifier: !on };
+        lastStatus = { tool: "screenshot", message: String(error), tone: "bad" };
         if (active === "screenshot" && host) renderScreenshot(tool);
       });
     });
