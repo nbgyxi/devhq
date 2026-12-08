@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.10",
+      title: "Event log reads as you filter",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Event log reads the newest events as soon as it opens, and again the moment a channel, level, preset or filter changes. There is no Start or Read latest to press first."],
+        ["better", "Follow and Pause sit next to how many events match, in large type; the toolbar is two rows of options."],
+        ["better", "The status line moved to a footer along the bottom."],
+        ["fix", "A slow read no longer overwrites the result of a newer filter that finished first."],
+      ],
+    },
+    {
       version: "0.200.9",
       title: "Keep awake on one page",
       date: "2026-12-08",

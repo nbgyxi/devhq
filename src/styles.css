@@ -2971,6 +2971,11 @@ html[dir="rtl"] .pins-pop{right:auto;left:6px;direction:rtl;text-align:right}
 .tool-options>label:has(input:disabled){cursor:default}
 .tool-detail>.awake-history>div{max-height:none}
 .tool-detail>.awake-call{margin:0}
+.tool-options>label>input[type=checkbox]{position:absolute;opacity:0;pointer-events:none}
+.tool-options>label:has(input[type=checkbox]:checked){border-color:var(--n-acc-line,var(--accent));background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--n-text,var(--text))}
+.tool-options>label:has(input[type=checkbox]:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+.tool-options>.event-filter{flex:1;min-width:200px;cursor:text}
+.tool-main>.event-workspace{flex:1 0 320px;margin-top:0}
 .tool-result{margin:0;padding:10px 12px;border:1px solid var(--n-line,var(--line));border-radius:10px;background:var(--n-card,var(--bg1));font:12px/1.5 'Cascadia Mono',Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .tool-result[data-tone=bad]{color:var(--red)}
 /* A row that is still coming: its name, greyed, and a shimmer where the
