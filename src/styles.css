@@ -2038,7 +2038,6 @@ body.popout #pop-term-layout.split .pop-pane-tab{cursor:context-menu}
 
 /* ---------- clipboard history ---------- */
 .clipboard-toolbar{height:48px;display:flex;align-items:center;gap:14px;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--bg1)}
-.clipboard-toolbar>span{color:var(--dim);font-size:11px}
 .clipboard-workspace{flex:1;min-height:0;display:grid;grid-template-columns:190px minmax(300px,1fr) 330px;gap:10px;padding:10px;background:var(--bg)}
 .clipboard-kinds,.clipboard-list,.clipboard-detail{min-height:0;border:1px solid var(--line);border-radius:10px;background:var(--bg1);overflow:hidden}
 .clipboard-kinds h3{height:36px;display:flex;align-items:center;padding:0 12px;border-bottom:1px solid var(--line);color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}

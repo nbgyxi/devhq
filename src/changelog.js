@@ -16,6 +16,16 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.7",
+      title: "Clipboard history says what it did",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Clipboard history had nowhere to show its messages, so errors and the prompt to click Forget unpinned again were never seen. A footer now shows the last thing it did."],
+        ["better", "Forget unpinned asks once, in WinT's own confirmation, and says how many entries go."],
+        ["better", "The explanation in the toolbar is gone; the footer says how many entries are kept."],
+      ],
+    },
+    {
       version: "0.200.6",
       title: "Repairs in the new layout",
       date: "2026-12-08",

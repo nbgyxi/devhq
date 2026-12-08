@@ -1931,11 +1931,11 @@
     if (selected) clipboardSelected = selected.id;
     const count = (kind) => rows.filter((row) => kind === "all" || row.kind === kind).length;
     const kinds = [["all","All","select_all"],["text","Text","notes"],["links","Links","link"],["code","Code","code"],["images","Images","image"]];
-    host.innerHTML = header(tool, `<div class="clipboard-toolbar"><button class="btn primary" data-clip-capture>${icon("content_paste")}Capture current clipboard</button><button class="btn danger" data-clip-clear>${icon("delete")}Forget unpinned</button><span>Everything copied while WinT runs is recorded here, whether or not this tool is open. Pinned entries are kept until you forget them.</span></div><div class="clipboard-workspace">
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="clipboard-toolbar"><button class="btn primary" data-clip-capture>${icon("content_paste")}Capture current clipboard</button><button class="btn danger" data-clip-clear>${icon("delete")}Forget unpinned</button></div><div class="clipboard-workspace">
       <aside class="clipboard-kinds"><h3>Kinds</h3>${kinds.map(([id,label,glyph])=>`<button class="${clipboardKind===id?'on':''}" data-clip-kind="${id}">${icon(glyph)}<strong>${label}</strong><small>${count(id)}</small></button>`).join("")}</aside>
       <section class="clipboard-list"><header><strong>${clipboardKind === 'all' ? 'All clips' : clipboardKind}</strong><button class="${clipboardPinnedOnly?'on':''}" data-clip-pinned>${icon("push_pin")}Pinned only</button><small>${visible.length} of ${rows.length} entries</small></header><div>${visible.length ? visible.map((row)=>`<button class="clipboard-row${row.id===clipboardSelected?' on':''}" data-clip-row="${esc(row.id)}">${row.kind === 'images' ? `<img src="${esc(row.dataUrl)}" alt="">` : icon(clipIcon(row.kind))}<span><strong>${row.kind === 'images' ? `${esc(row.width || '?')} × ${esc(row.height || '?')} ${esc(row.mime || 'image')}` : esc(row.text.replace(/\s+/g,' ').slice(0,160))}</strong><small>${esc(new Date(row.time).toLocaleString())} · ${row.kind === 'images' ? `${Math.round((row.size || 0) / 1024)} KB` : `${row.text.length} characters`}</small></span>${row.pinned?icon('push_pin'):''}</button>`).join('') : `<div class="win-empty">${rows.length ? 'No clips match this view.' : 'Copy something to start a private local history.'}</div>`}</div></section>
       <aside class="clipboard-detail">${selected ? `<header>${icon(clipIcon(selected.kind))}<strong>Entry</strong><small>${esc(selected.kind)}</small></header>${selected.kind === 'images' ? `<div class="clipboard-image-preview"><img src="${esc(selected.dataUrl)}" alt="Clipboard image"></div>` : `<pre>${esc(selected.text)}</pre>`}<dl><dt>Captured</dt><dd>${esc(new Date(selected.time).toLocaleString())}</dd><dt>Size</dt><dd>${selected.kind === 'images' ? `${esc(selected.width)} × ${esc(selected.height)} · ${Math.round((selected.size || 0) / 1024)} KB` : `${selected.text.length} characters`}</dd><dt>Format</dt><dd>${esc(selected.mime || 'text/plain')}</dd><dt>Store</dt><dd>local · up to 250 entries</dd></dl><footer><button class="btn primary" data-clip-copy>${icon('content_copy')}Copy back</button><button class="btn" data-clip-pin>${icon('push_pin')}${selected.pinned?'Unpin':'Pin'}</button><button class="btn danger" data-clip-forget>${icon('delete')}Forget</button></footer>` : '<div class="win-empty">Select an entry to inspect it.</div>'}</aside>
-    </div>`);
+    </div>${foot(`${rows.length} ${rows.length === 1 ? "entry" : "entries"} · recorded while WinT runs, whether or not this tool is open`)}</div>`);
   }
   // The listener already records every copy; this is for the case where the
   // clipboard was filled before WinT started, or by an app that replaced its
@@ -1959,12 +1959,16 @@
         : await invoke("clipboard_forget", { id: row.id });
       setClips(rows);
       if (action === "forget") clipboardSelected = clipboardRows[0]?.id || "";
+      lastStatus = { tool: "clipboard", message: action === "forget" ? "Entry forgotten." : row.pinned ? "Entry unpinned." : "Entry pinned.", tone: "ok" };
       renderClipboard(catalog.find((item) => item.id === "clipboard"));
     } catch (error) { status(String(error), "bad"); }
   }
   async function clearClips() {
-    if (armed !== "clips") { armed = "clips"; return status("Click again to forget every unpinned entry.", "warn"); }
-    armed = "";
+    if (!window.wintConfirm) return status("Could not ask before forgetting, so nothing was forgotten.", "bad");
+    const unpinned = clipboardRows.filter((row) => !row.pinned).length;
+    if (!unpinned) return status("There are no unpinned entries to forget.", "warn");
+    const answer = await window.wintConfirm({ title: "Forget unpinned entries?", message: `${unpinned} unpinned ${unpinned === 1 ? "entry is" : "entries are"} deleted from this PC. Pinned entries stay.`, confirmLabel: "Forget", tone: "danger", icon: "delete" });
+    if (answer !== true) return;
     try {
       setClips(await invoke("clipboard_clear"));
       clipboardSelected = clipboardRows[0]?.id || "";
