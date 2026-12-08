@@ -16,6 +16,14 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.15",
+      title: "Repair results stay in the footer",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "After a repair ran, reading its rows again replaced the result in the footer with a count. The footer now keeps the result."],
+      ],
+    },
+    {
       version: "0.200.14",
       title: "Plain names and WinT's own dialogs throughout",
       date: "2026-12-08",

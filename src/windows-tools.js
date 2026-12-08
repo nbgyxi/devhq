@@ -1386,7 +1386,7 @@
   function repairEmpty(id) {
     return id === "bounds" ? "Every visible window is already on-screen." : id === "wifi" ? "No physical network adapters were found on this machine." : TARGET_REPAIRS.includes(id) ? "No matching active devices were found." : "No matching services or devices were found.";
   }
-  function renderRepair(tool) {
+  function renderRepair(tool, afterRun = false) {
     const row = repairTools.find((item) => `repair-${item[0]}` === active);
     if (!row) return;
     const [id, , , , action] = row;
@@ -1404,7 +1404,7 @@
       <div class="tool-detail"><div class="${targeted ? "target-list" : "repair-designed"}" data-repair-state>${skelRows(REPAIR_PARTS[id] || [])}</div>
       <div data-repair-result>${repairResult[id] ? `<pre class="tool-result" data-tone="${repairResult[id].ok ? "ok" : "bad"}">${esc(repairResult[id].text)}</pre>` : ""}</div></div>
     </div>${foot(REPAIR_READING[id], `${targeted ? "" : refresh}${related}`)}</div>`);
-    loadRepair(id);
+    loadRepair(id, afterRun);
   }
   function drawRepairRows(id) {
     const list = host?.querySelector("[data-repair-state]");
@@ -1418,13 +1418,15 @@
     const zone = host.querySelector("[data-repair-tone]");
     if (zone) zone.dataset.tone = tone;
   }
-  async function loadRepair(id) {
+  /** `quiet` keeps a repair's result in the footer while the rows are read
+   *  again after it. */
+  async function loadRepair(id, quiet = false) {
     try {
       const rows = await work(`repair-targets-${id}`, REPAIR_READING[id] || "Reading repair targets", invoke("repair_targets", { id }));
       if (active !== `repair-${id}`) return;
       repairRows = Array.isArray(rows) ? rows : [];
       drawRepairRows(id);
-      status(`${repairCount(repairRows.length, TARGET_REPAIRS.includes(id) ? "target" : "item")} inspected`, "ok");
+      if (!quiet) status(`${repairCount(repairRows.length, TARGET_REPAIRS.includes(id) ? "target" : "item")} inspected`, "ok");
     } catch (error) {
       if (active !== `repair-${id}`) return;
       const strong = host?.querySelector("[data-repair-now]");
@@ -1461,7 +1463,7 @@
       const result = await work(`repair-target-${id}`, id === "wifi" ? "Resetting the connection" : `${tool[1]}: ${row.name}`, invoke("repair_target_run", { id, target }));
       repairBusy = "";
       if (active !== `repair-${id}`) return;
-      if (result.ok) await loadRepair(id); else drawRepairRows(id);
+      if (result.ok) await loadRepair(id, true); else drawRepairRows(id);
       showRepairResult(id, result);
     } catch (error) {
       repairBusy = "";
@@ -1483,7 +1485,7 @@
       repairBusy = "";
       repairResult[id] = { ok: result.ok, text: result.ok ? (result.output || "Completed.") : (result.error || "Repair failed.") };
       status(repairResult[id].text.split(/\r?\n/)[0], result.ok ? "ok" : "bad");
-      if (active === `repair-${id}`) renderRepair(catalog.find((x) => x.id === active));
+      if (active === `repair-${id}`) renderRepair(catalog.find((x) => x.id === active), true);
     } catch (error) {
       repairBusy = "";
       if (button?.isConnected) button.disabled = false;
