@@ -129,20 +129,77 @@ fn prune(sessions: &mut Vec<Session>) {
     sessions.truncate(MAX_SESSIONS);
 }
 
-fn save(st: &mut State) {
+/// The history as it stands, serialised under the lock and written outside
+/// it. Fifty thousand sessions is several megabytes of JSON, and a disk can
+/// take its time over that; holding the state lock for the write meant every
+/// status read, every tick and the toggle in the tool waited on the disk too.
+struct Pending {
+    sequence: u64,
+    text: String,
+}
+
+/// Which snapshot was last written, behind the lock writes are made under, so
+/// two writes racing out of their order can never leave the older history on
+/// disk: a snapshot older than what is already there is simply dropped.
+fn written() -> &'static Mutex<u64> {
+    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    &WRITTEN
+}
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Marks the state flushed and hands back what to write. Call `write` with the
+/// result once the state lock is let go.
+fn save(st: &mut State) -> Option<Pending> {
     st.dirty = false;
     st.last_flush = now_ms();
+    let saved = SavedRef {
+        enabled: st.enabled,
+        sessions: &st.sessions,
+    };
+    let text = serde_json::to_string(&saved).ok()?;
+    Some(Pending {
+        sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        text,
+    })
+}
+
+/// Writes one snapshot through a temporary file, so a WinT killed part-way
+/// through - the exit deadline running out on a slow disk is exactly that -
+/// leaves the previous history whole rather than ninety days cut off
+/// mid-session.
+fn write(pending: Option<Pending>) {
+    let Some(pending) = pending else { return };
     let Some(path) = saved_file() else { return };
+    let mut last = written().lock().unwrap_or_else(|e| e.into_inner());
+    if pending.sequence <= *last {
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let saved = Saved {
-        enabled: st.enabled,
-        sessions: st.sessions.clone(),
-    };
-    if let Ok(text) = serde_json::to_string(&saved) {
-        let _ = std::fs::write(path, text);
+    let temporary = path.with_extension("json.tmp");
+    if std::fs::write(&temporary, pending.text).is_ok()
+        && std::fs::rename(&temporary, &path).is_ok()
+    {
+        *last = pending.sequence;
     }
+}
+
+/// `Saved`, borrowing the sessions rather than cloning fifty thousand of them
+/// just to serialise them once.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedRef<'a> {
+    enabled: bool,
+    sessions: &'a [Session],
+}
+
+/// The state, whoever last held it. Every field is valid on its own, so a
+/// panic in one tick must not switch the tracker - and its saving - off for
+/// the rest of the session.
+fn lock() -> std::sync::MutexGuard<'static, State> {
+    state().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn status(st: &State) -> Status {
@@ -162,11 +219,11 @@ fn status(st: &State) -> Status {
 }
 
 fn snapshot() -> Status {
-    state().lock().map(|st| status(&st)).unwrap_or_default()
+    status(&lock())
 }
 
 fn app_handle() -> Option<AppHandle> {
-    state().lock().ok().and_then(|st| st.app.clone())
+    lock().app.clone()
 }
 
 fn emit(event: &str, payload: Status) {
@@ -190,7 +247,7 @@ fn foreground() -> Result<crate::windows_tools::ActiveWindow, String> {
 fn tick() -> Option<Status> {
     let shot = foreground().ok()?;
     let now = now_ms();
-    let mut st = state().lock().ok()?;
+    let mut st = lock();
     st.idle_ms = shot.idle_ms;
     // A locked desktop has no title to attribute the time to, and an idle one
     // is time the user was not there for.
@@ -229,15 +286,20 @@ fn tick() -> Option<Status> {
         prune(&mut st.sessions);
     }
     st.dirty = true;
-    if now.saturating_sub(st.last_flush) >= FLUSH_MS {
-        save(&mut st);
-    }
-    Some(status(&st))
+    let pending = if now.saturating_sub(st.last_flush) >= FLUSH_MS {
+        save(&mut st)
+    } else {
+        None
+    };
+    let answer = status(&st);
+    drop(st);
+    write(pending);
+    Some(answer)
 }
 
 fn start() {
     let generation = {
-        let Ok(mut st) = state().lock() else { return };
+        let mut st = lock();
         st.generation += 1;
         st.enabled = true;
         st.started_at = now_ms();
@@ -253,11 +315,8 @@ fn start() {
 
 fn sampler(generation: u64) {
     loop {
-        {
-            let Ok(st) = state().lock() else { return };
-            if st.generation != generation {
-                return;
-            }
+        if lock().generation != generation {
+            return;
         }
         if let Some(status) = tick() {
             emit("time-tracker:sample", status);
@@ -267,35 +326,57 @@ fn sampler(generation: u64) {
 }
 
 fn stop() {
-    let Ok(mut st) = state().lock() else { return };
-    st.enabled = false;
-    st.generation += 1;
-    st.started_at = 0;
-    st.idle_ms = 0;
-    save(&mut st);
+    let pending = {
+        let mut st = lock();
+        st.enabled = false;
+        st.generation += 1;
+        st.started_at = 0;
+        st.idle_ms = 0;
+        save(&mut st)
+    };
+    write(pending);
 }
 
 /// Called once at startup: remembers the app for events and resumes a tracker
 /// that was left on.
+///
+/// Setup calls this on the main thread before the first frame, and the first
+/// touch of the state reads and parses the saved history - up to fifty
+/// thousand sessions - so all of it happens on a thread of its own. A tool
+/// that asks for the status meanwhile waits for the read on its own worker
+/// thread, never on the window's.
 pub fn resume(app: AppHandle) {
-    let resume = {
-        let Ok(mut st) = state().lock() else { return };
-        st.app = Some(app);
-        st.enabled
-    };
-    if resume {
-        start();
-    }
+    // Should no thread be had, the tracker stays off until it is switched on by
+    // hand, which reads the history from a command's worker thread instead.
+    std::thread::Builder::new()
+        .name("time-tracker-resume".into())
+        .spawn(move || {
+            let resume = {
+                let mut st = lock();
+                st.app = Some(app);
+                st.enabled
+            };
+            if resume {
+                start();
+            }
+        })
+        .ok();
 }
 
 /// Anything the last flush did not cover has to be written down before the
-/// process goes.
+/// process goes. A few megabytes at most and no waits on anything but the two
+/// locks here, each held only for in-memory work or one write - but still a
+/// disk write, so the caller runs it off the main thread.
 pub fn shutdown() {
-    if let Ok(mut st) = state().lock() {
+    let pending = {
+        let mut st = lock();
         if st.dirty {
-            save(&mut st);
+            save(&mut st)
+        } else {
+            None
         }
-    }
+    };
+    write(pending);
 }
 
 #[tauri::command]
@@ -310,16 +391,12 @@ pub async fn time_tracker_status() -> Status {
 #[tauri::command]
 pub async fn time_tracker_sessions(since: u64) -> Vec<Session> {
     tauri::async_runtime::spawn_blocking(move || {
-        state()
-            .lock()
-            .map(|st| {
-                st.sessions
-                    .iter()
-                    .filter(|row| row.end >= since)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
+        lock()
+            .sessions
+            .iter()
+            .filter(|row| row.end >= since)
+            .cloned()
+            .collect()
     })
     .await
     .unwrap_or_default()
@@ -330,17 +407,11 @@ pub async fn time_tracker_sessions(since: u64) -> Vec<Session> {
 #[tauri::command]
 pub async fn time_tracker_set(enabled: bool) -> Status {
     tauri::async_runtime::spawn_blocking(move || {
-        let begin = {
-            let Ok(st) = state().lock() else {
-                return Status::default();
-            };
-            enabled && !st.enabled
-        };
+        let begin = enabled && !lock().enabled;
         if begin {
             start();
-            if let Ok(mut st) = state().lock() {
-                save(&mut st);
-            }
+            let pending = save(&mut lock());
+            write(pending);
         } else if !enabled {
             stop();
         }
@@ -355,10 +426,12 @@ pub async fn time_tracker_set(enabled: bool) -> Status {
 #[tauri::command]
 pub async fn time_tracker_clear() -> Status {
     tauri::async_runtime::spawn_blocking(|| {
-        if let Ok(mut st) = state().lock() {
+        let pending = {
+            let mut st = lock();
             st.sessions.clear();
-            save(&mut st);
-        }
+            save(&mut st)
+        };
+        write(pending);
         let status = snapshot();
         emit("time-tracker:changed", status.clone());
         status

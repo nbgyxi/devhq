@@ -190,18 +190,40 @@ fn state() -> &'static Mutex<PaceState> {
 static SENT_DOWN: AtomicU64 = AtomicU64::new(u64::MAX);
 static SENT_UP: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// Set once the settings have been changed by the user, a measurement or the
+/// controller's own learning, so the saved settings - read on the controller's
+/// thread a moment after start - never overwrite a change made in the meantime.
+static TOUCHED: AtomicBool = AtomicBool::new(false);
+
 /// Reads the saved settings and starts the controller. Called once, from
-/// setup, and never blocks: the read is a small file and the loop is a thread
-/// of its own.
+/// setup, on the main thread, so it does neither itself: the read happens on
+/// the controller's own thread before its first tick. Small as the file is, a
+/// spun-down or busy disk can hold a read for a second or more, and setup runs
+/// before the first frame is drawn.
 pub fn init(app: &AppHandle) {
-    if let Some(saved) = crate::ui_state::read(app, KEY) {
-        if let Ok(pace) = serde_json::from_value::<Pace>(saved) {
-            if let Ok(mut current) = config().lock() {
-                *current = sane(pace);
-            }
-        }
-    }
     controller(app.clone());
+}
+
+/// The saved settings, applied unless something has already changed them.
+fn load(app: &AppHandle) {
+    let Some(saved) = crate::ui_state::read(app, KEY) else {
+        return;
+    };
+    let Ok(pace) = serde_json::from_value::<Pace>(saved) else {
+        return;
+    };
+    let mut current = config().lock().unwrap_or_else(|e| e.into_inner());
+    if !TOUCHED.load(Ordering::SeqCst) {
+        *current = sane(pace);
+    }
+}
+
+/// Replaces the settings and marks them as changed since start. The flag is
+/// set under the lock `load` checks it under, so the two cannot interleave.
+fn replace(pace: Pace) {
+    let mut current = config().lock().unwrap_or_else(|e| e.into_inner());
+    TOUCHED.store(true, Ordering::SeqCst);
+    *current = pace;
 }
 
 /// Clamps whatever came back from disk or the front end into the range the
@@ -223,11 +245,21 @@ fn sane(mut pace: Pace) -> Pace {
 
 /// The settings as they stand.
 pub fn current() -> Pace {
-    config().lock().map(|c| *c).unwrap_or_default()
+    *config().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Writes the settings down, on the calling thread: an fsync, so only from a
+/// worker thread - the controller's, or a command's `spawn_blocking`.
 fn save(app: &AppHandle, pace: &Pace) {
     let _ = crate::ui_state::write(app, KEY, &json!(pace));
+}
+
+/// `save` from an async command: the write and its fsync go to the blocking
+/// pool and are awaited there, so the panel hears back only once the change
+/// is on disk - as before - without a tokio worker sitting in the fsync.
+async fn save_off_thread(app: &AppHandle, pace: Pace) {
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || save(&app, &pace)).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +274,7 @@ fn controller(app: AppHandle) {
     std::thread::Builder::new()
         .name("torrent-pace".into())
         .spawn(move || {
+            load(&app);
             // Where the cap stood at the end of the last tick, so the climb
             // back up is a ramp rather than a jump.
             let mut cap_down = 0f64;
@@ -280,7 +313,8 @@ fn tick(
                 pace.max_down_bps.max(pace.max_up_bps),
             );
         }
-        if let Ok(mut state) = state().lock() {
+        {
+            let mut state = state().lock().unwrap_or_else(|e| e.into_inner());
             *state = PaceState {
                 cap_down_bps: pace.max_down_bps,
                 cap_up_bps: pace.max_up_bps,
@@ -351,7 +385,8 @@ fn tick(
     // their own maximum is the pacer standing aside, not working.
     let yielding = down > 0 && (pace.max_down_bps == 0 || down < pace.max_down_bps);
 
-    if let Ok(mut state) = state().lock() {
+    {
+        let mut state = state().lock().unwrap_or_else(|e| e.into_inner());
         *state = PaceState {
             other_down_bps: other_down,
             other_up_bps: other_up,
@@ -486,12 +521,11 @@ fn learn(down_bps: u64, held: &mut Option<(u64, Instant)>) -> u64 {
 /// test is still what the panel should credit.
 fn remember_learned(app: &AppHandle, down_bps: u64) {
     let saved = {
-        let Ok(mut pace) = config().lock() else {
-            return;
-        };
+        let mut pace = config().lock().unwrap_or_else(|e| e.into_inner());
         if down_bps <= pace.ceiling_down_bps {
             return;
         }
+        TOUCHED.store(true, Ordering::SeqCst);
         pace.ceiling_down_bps = down_bps;
         if pace.measured_at_ms == 0 {
             pace.ceiling_source = Source::Learned;
@@ -518,7 +552,7 @@ pub struct PaceView {
 pub async fn torrent_pace() -> PaceView {
     PaceView {
         pace: current(),
-        state: state().lock().map(|s| *s).unwrap_or_default(),
+        state: *state().lock().unwrap_or_else(|e| e.into_inner()),
     }
 }
 
@@ -553,12 +587,10 @@ pub async fn torrent_pace_set(
             pace.floor_up_bps = v;
         }
         let pace = sane(pace);
-        if let Ok(mut current) = config().lock() {
-            *current = pace;
-        }
+        replace(pace);
         pace
     };
-    save(&app, &updated);
+    save_off_thread(&app, updated).await;
     // The old cap is not left in force while the next tick comes round: a
     // switch that takes two seconds to do anything reads as a switch that did
     // nothing.
@@ -573,7 +605,7 @@ pub async fn torrent_pace_set(
     }
     Ok(PaceView {
         pace: updated,
-        state: state().lock().map(|s| *s).unwrap_or_default(),
+        state: *state().lock().unwrap_or_else(|e| e.into_inner()),
     })
 }
 
@@ -593,15 +625,13 @@ pub async fn torrent_pace_measure(app: AppHandle) -> Result<PaceView, String> {
         pace.ceiling_up_bps = result.up_bps;
         pace.measured_at_ms = result.measured_at_ms;
         let pace = sane(pace);
-        if let Ok(mut current) = config().lock() {
-            *current = pace;
-        }
+        replace(pace);
         pace
     };
-    save(&app, &updated);
+    save_off_thread(&app, updated).await;
     forget_sent();
     Ok(PaceView {
         pace: updated,
-        state: state().lock().map(|s| *s).unwrap_or_default(),
+        state: *state().lock().unwrap_or_else(|e| e.into_inner()),
     })
 }

@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock,
 };
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -375,28 +375,75 @@ async fn openai_turn(
     Ok(turn)
 }
 
-fn execute_tools(
+/// How long one tool call may take before the model is told it did not finish.
+///
+/// A project check is bounded by its own limit, which kills the build and
+/// reports what it printed; the margin here only lets that report arrive. Every
+/// other tool - a disk scan, an event-log query, a DNS lookup - answers in
+/// seconds, and one that has not after a minute and a half is stuck on
+/// something (a share that has gone away, a service that never replies) that
+/// waiting longer will not fix.
+fn tool_wait(name: &str) -> std::time::Duration {
+    if name == "run_project_check" {
+        super::tools::PROJECT_CHECK_WAIT + std::time::Duration::from_secs(30)
+    } else {
+        std::time::Duration::from_secs(90)
+    }
+}
+
+/// Runs one tool call off the async workers, with [`tool_wait`] to finish in.
+///
+/// Every tool here is blocking work - processes, disk walks, registry and event
+/// log reads - and this used to run inline in the chat task, on one of the
+/// handful of tokio workers that also answer every click in the app. A few
+/// slow tools at once and the whole window stopped responding. The call now
+/// runs on a thread of its own and is waited for on the blocking pool; if it
+/// overruns, the model gets that as the tool's answer and the conversation
+/// carries on, while the stuck call is left to finish - or not - by itself.
+async fn execute_one(registry: Arc<ToolRegistry>, call: ToolCall) -> Result<Value, String> {
+    let limit = tool_wait(&call.name);
+    let name = call.name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(registry.execute(&call));
+        });
+        match answer.recv_timeout(limit) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                "{name} did not finish within {} seconds and was abandoned.",
+                limit.as_secs()
+            )),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(format!("{name} stopped unexpectedly."))
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err("The tool stopped unexpectedly.".into()))
+}
+
+async fn execute_tools(
     app: &AppHandle,
     id: &str,
-    registry: &ToolRegistry,
+    registry: &Arc<ToolRegistry>,
     calls: &[ToolCall],
 ) -> Vec<(ToolCall, Result<Value, String>)> {
-    calls
-        .iter()
-        .cloned()
-        .map(|call| {
-            let sid = format!("tool-{}", call.id);
-            let _ = app.emit(
-                "assistant:step",
-                Step {
-                    request_id: id.into(),
-                    id: sid.clone(),
-                    name: call.name.clone(),
-                    status: "running".into(),
-                    detail: call.arguments.to_string(),
-                },
-            );
-            let result = registry.execute(&call);
+    let mut results = Vec::with_capacity(calls.len());
+    for call in calls.iter().cloned() {
+        let sid = format!("tool-{}", call.id);
+        let _ = app.emit(
+            "assistant:step",
+            Step {
+                request_id: id.into(),
+                id: sid.clone(),
+                name: call.name.clone(),
+                status: "running".into(),
+                detail: call.arguments.to_string(),
+            },
+        );
+        let result = execute_one(registry.clone(), call.clone()).await;
+        results.push({
             let _ = app.emit(
                 "assistant:step",
                 Step {
@@ -411,8 +458,9 @@ fn execute_tools(
                 },
             );
             (call, result)
-        })
-        .collect()
+        });
+    }
+    results
 }
 
 async fn run(
@@ -446,10 +494,16 @@ async fn run(
         "windows:time-tracker",
     ]
     .map(str::to_string);
-    let registry = ToolRegistry::routed(Some(app.clone()), roots, &areas);
+    let registry = Arc::new(ToolRegistry::routed(Some(app.clone()), roots, &areas));
     let tools = definitions(&registry, anthropic);
+    // No overall timeout: a long answer streams for as long as it streams.
+    // What is bounded is silence - a connection that never opens, or a stream
+    // that stops sending mid-answer - so a dead network ends the turn with an
+    // error instead of leaving the question spinning for good.
     let client = reqwest::Client::builder()
         .user_agent("WinT/0.43")
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
     let mut messages = vec![json!({"role":"user","content":prompt})];
@@ -500,7 +554,7 @@ async fn run(
             ));
         }
         call_count += turn.calls.len();
-        let results = execute_tools(&app, &id, &registry, &turn.calls);
+        let results = execute_tools(&app, &id, &registry, &turn.calls).await;
         if anthropic {
             messages.push(json!({"role":"assistant","content":turn.output}));
             messages.push(json!({"role":"user","content":results.into_iter().map(|(call,result)|json!({"type":"tool_result","tool_use_id":call.id,"content":result.as_ref().map(Value::to_string).unwrap_or_else(|e|e.clone()),"is_error":result.is_err()})).collect::<Vec<_>>()}));
@@ -597,7 +651,16 @@ fn cursor_chat(
         .stdout
         .take()
         .ok_or_else(|| "Could not read Cursor Agent output.".to_string())?;
-    let stderr = child.stderr.take();
+    // stderr is drained on a thread of its own from the start. Read only after
+    // the run, as it used to be, a CLI that says more than a pipe holds there
+    // blocks on the write, never closes stdout, and the answer never ends.
+    let stderr = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        })
+    });
     *cursor_task()
         .lock()
         .map_err(|_| "Could not track the Cursor Agent process.".to_string())? = Some(CursorTask {
@@ -674,10 +737,9 @@ fn cursor_chat(
             .and_then(|mut active| active.take())
             .and_then(|mut run| run.child.wait().ok());
         if final_error.is_empty() && status.is_some_and(|status| !status.success()) {
-            let mut text = String::new();
-            if let Some(mut stderr) = stderr {
-                let _ = stderr.read_to_string(&mut text);
-            }
+            let text = stderr
+                .and_then(|reader| reader.join().ok())
+                .unwrap_or_default();
             final_error = if text.trim().is_empty() {
                 "Cursor Agent stopped unexpectedly.".into()
             } else {
@@ -849,15 +911,24 @@ pub async fn verify(provider: &str, key: String) -> Result<String, String> {
     }
     // Cursor is a signed-in CLI rather than an endpoint of ours to call, so
     // the honest check is that the CLI is actually there to run.
+    // Looked for on the blocking pool: it reads the install folder, which this
+    // async command must not do on a worker the rest of the app is waiting on.
     if provider == "cursor" {
-        return if crate::cursor::find_agent().is_some() {
+        let installed =
+            tauri::async_runtime::spawn_blocking(|| crate::cursor::find_agent().is_some())
+                .await
+                .unwrap_or(false);
+        return if installed {
             Ok("Cursor Agent is installed and the key is saved.".into())
         } else {
             Err("The key is saved, but Cursor Agent is not installed on this PC.".into())
         };
     }
+    // A key check is one small request. Twenty seconds is a slow network; past
+    // that the Verify button should say so rather than spin.
     let client = reqwest::Client::builder()
         .user_agent("WinT")
+        .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
     let response = match provider {

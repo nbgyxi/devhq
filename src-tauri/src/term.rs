@@ -212,15 +212,30 @@ pub fn term_write(id: String, data: String) -> Result<(), String> {
     session::write(&id, data.into_bytes())
 }
 
+/// How long a resize promise waits for the grid to take its new size. The
+/// writer applies a resize in milliseconds; this only runs out when the
+/// pseudoconsole is wedged in `ResizePseudoConsole`, and then the front end
+/// still has to hear back, or the next resize it sends queues up behind a
+/// promise that never settles.
+const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Resizes go through the same queue as the keystrokes, so a shell is never
 /// told about a size in a different order than the window applied it. The
 /// promise still resolves only once the grid really is that size - which is
-/// what the front end repaints against - but the wait is on a pool thread.
+/// what the front end repaints against - but the wait is on a pool thread, and
+/// it is bounded by [`RESIZE_WAIT`]: a resize the console never acknowledges
+/// resolves anyway, and the grid catches up whenever the writer gets to it.
+/// Looking the session up takes the registry lock, so that is on the pool
+/// thread too, rather than on one of the few async workers every click needs.
 #[tauri::command]
 pub async fn term_resize(id: String, cols: usize, rows: usize) -> Result<(), String> {
-    let done = session::resize(&id, cols, rows)?;
-    let _ = tauri::async_runtime::spawn_blocking(move || done.recv()).await;
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let done = session::resize(&id, cols, rows)?;
+        let _ = done.recv_timeout(RESIZE_WAIT);
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|_| Err("The terminal could not be resized.".into()))
 }
 
 /// Tearing a pseudoconsole down blocks until the console's own pump lets go, so
@@ -301,7 +316,14 @@ pub async fn term_popout(
     // in whichever window happened to hear the broadcast.
     origin: Option<String>,
 ) -> Result<(), String> {
-    let info = session::info(&id)?;
+    // `info` takes the registry lock and reads the title out of the grid the
+    // reader thread is feeding, so it waits on both - on a pool thread.
+    let info = {
+        let id = id.clone();
+        tauri::async_runtime::spawn_blocking(move || session::info(&id))
+            .await
+            .unwrap_or_else(|_| Err("That terminal is gone.".into()))?
+    };
     let label = format!("term-{id}");
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.set_focus();
@@ -545,16 +567,21 @@ pub fn open_admin_window(app: &AppHandle, request: &AdminRequest) -> Result<(), 
 /// Asks Windows for an elevated WinT that opens one terminal. The UAC prompt is
 /// the whole of the security here, and it is Windows' own — this returns the
 /// moment the prompt is answered, either way.
+///
+/// The folder check is on the pool thread with the launch: a project can live
+/// on a share, and asking a share that has gone away whether a folder exists
+/// can take as long as the network takes to give up.
 #[tauri::command]
 pub async fn term_open_admin(project_path: String, shell: Option<String>) -> Result<(), String> {
-    let dir = PathBuf::from(&project_path);
-    if !dir.is_dir() {
-        return Err("Folder no longer exists.".into());
-    }
     let shell = shell.unwrap_or_else(|| "auto".to_string());
-    off_thread(move || launch_elevated(&project_path, &shell))
-        .await
-        .unwrap_or_else(|| Err("The administrator terminal could not be started.".into()))
+    off_thread(move || {
+        if !PathBuf::from(&project_path).is_dir() {
+            return Err("Folder no longer exists.".into());
+        }
+        launch_elevated(&project_path, &shell)
+    })
+    .await
+    .unwrap_or_else(|| Err("The administrator terminal could not be started.".into()))
 }
 
 #[cfg(windows)]
@@ -709,4 +736,159 @@ pub fn version_line(stdout: &str) -> String {
         })
         .unwrap_or("")
         .to_string()
+}
+
+/// What [`output_within`] got out of a program: the same `Output` a plain
+/// `.output()` gives, and whether it had to be killed to get it.
+pub struct Bounded {
+    pub output: std::process::Output,
+    pub timed_out: bool,
+}
+
+/// How long a killed program's pipes are given to drain once it is gone. A
+/// grandchild the kill did not reach can keep them open indefinitely; what was
+/// said before then is kept, the rest is not waited for.
+const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `Command::output`, with a limit.
+///
+/// A bare `.output()` waits for as long as the program runs, and every program
+/// this app asks a question of - a CLI's `--version`, a `cargo check` an
+/// assistant asked for - can sit there forever: a shim that prompts on a stdin
+/// nobody reads, an npm script that starts a watcher, a build waiting on a lock
+/// another build holds. Whatever was waiting for the answer then waits for
+/// good, and that is a promise in the window that never settles.
+///
+/// Past `limit` the program is killed - its whole tree, because `cmd.exe /c`
+/// and npm both leave the real work in a grandchild that killing the parent
+/// alone would orphan with our pipes still open - and whatever it said up to
+/// then comes back with `timed_out` set, for the caller to report in its own
+/// words. stdin is always null: nothing run this way is ever meant to be
+/// answered.
+pub fn output_within(
+    mut command: std::process::Command,
+    limit: std::time::Duration,
+) -> std::io::Result<Bounded> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc::channel;
+    use std::sync::Mutex;
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Each pipe is drained on a thread of its own, into a buffer this thread
+    // can still read if the drain never finishes: a program that fills one
+    // pipe while nobody reads it never exits, and a grandchild that outlives
+    // the kill keeps its pipe open long after anyone cares.
+    let (drained, finished) = channel::<()>();
+    let follow = |pipe: Option<Box<dyn Read + Send>>| {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        if let Some(mut pipe) = pipe {
+            let into = buffer.clone();
+            let drained = drained.clone();
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    into.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .extend_from_slice(&chunk[..n]);
+                }
+                let _ = drained.send(());
+            });
+        } else {
+            let _ = drained.send(());
+        }
+        buffer
+    };
+    let stdout = child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>);
+    let stderr = child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>);
+    let (stdout, stderr) = (follow(stdout), follow(stderr));
+    drop(drained);
+
+    let deadline = std::time::Instant::now() + limit;
+    let mut timed_out = false;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            timed_out = true;
+            kill_tree(&mut child);
+            break child.wait()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    let grace = std::time::Instant::now() + DRAIN_WAIT;
+    for _ in 0..2 {
+        let left = grace.saturating_duration_since(std::time::Instant::now());
+        if finished.recv_timeout(left).is_err() {
+            break;
+        }
+    }
+    let take = |buffer: &Arc<Mutex<Vec<u8>>>| {
+        std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    Ok(Bounded {
+        output: std::process::Output {
+            status,
+            stdout: take(&stdout),
+            stderr: take(&stderr),
+        },
+        timed_out,
+    })
+}
+
+/// Kills a program and everything it started. `taskkill /T` walks the tree
+/// from the parent, so it goes first, while the parent is still there to walk
+/// from; it is itself given a few seconds and no more. The direct kill after it
+/// is the fallback for a tree `taskkill` could not take down.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut taskkill = std::process::Command::new("taskkill.exe");
+        taskkill
+            .arg("/PID")
+            .arg(child.id().to_string())
+            .arg("/T")
+            .arg("/F")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000);
+        if let Ok(mut taskkill) = taskkill.spawn() {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < until {
+                if !matches!(taskkill.try_wait(), Ok(None)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let _ = taskkill.kill();
+            let _ = taskkill.wait();
+        }
+    }
+    let _ = child.kill();
+}
+
+/// How long a `--version` probe may take before the CLI is taken to be absent.
+/// A real CLI answers in well under a second; ten covers a cold Node start on a
+/// slow disk, and a shim that stops to ask something is not an install anyway.
+pub const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The version a CLI reports, asked with `--version` and [`VERSION_WAIT`] to
+/// answer in; empty for one that fails, says no version, or does not answer.
+pub fn version_within(mut command: std::process::Command) -> String {
+    command.arg("--version");
+    output_within(command, VERSION_WAIT)
+        .ok()
+        .filter(|run| !run.timed_out && run.output.status.success())
+        .map(|run| version_line(&String::from_utf8_lossy(&run.output.stdout)))
+        .unwrap_or_default()
 }

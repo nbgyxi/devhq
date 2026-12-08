@@ -244,12 +244,9 @@
     return ext ? ext.toUpperCase() : "Text";
   };
 
-  /** Highlighted HTML for `text`, coloured as whatever `name` looks like.
-   *  Anything unrecognised — or anything big enough that colouring it would
-   *  cost more than the colour is worth — comes back as escaped plain text. */
-  const html = (text = "", name = "") => {
-    const grammar = grammarFor(name);
-    if (!grammar || text.length > 400000) return esc(text);
+  /** Coloured HTML for one run of text, start to end, with no cap. Callers go
+   *  through `html` or `paint`, which decide how much of a file earns this. */
+  const colour = (text, grammar) => {
     const re = grammar.re;
     re.lastIndex = 0;
     let out = "";
@@ -272,10 +269,68 @@
     return out + esc(text.slice(at));
   };
 
+  /** How much is coloured on the spot. This runs on the window's only thread,
+   *  inside whatever click opened the preview, and the regex walk costs about
+   *  a millisecond per few kilobytes: the old 400 KB ceiling was a click that
+   *  froze the window for the better part of a second before anything drew.
+   *  120 KB is a few thousand lines - more than a preview pane shows - and
+   *  stays inside a frame or two. */
+  const SYNC_LIMIT = 120000;
+  /** Past this the file is shown plain, however it is asked for. */
+  const PAINT_LIMIT = 2000000;
+
+  /** Where to cut `text` near `limit` so the cut lands on a line break: a cut
+   *  mid-token would colour half a word. Strings here stop at the end of a
+   *  line, so a line boundary is nearly always a clean place to resume. */
+  const cutAt = (text, from, limit) => {
+    if (text.length - from <= limit) return text.length;
+    const newline = text.lastIndexOf("\n", from + limit);
+    return newline > from ? newline + 1 : from + limit;
+  };
+
+  /** Highlighted HTML for `text`, coloured as whatever `name` looks like.
+   *  Anything unrecognised comes back as escaped plain text. A big file has
+   *  its first 120 KB coloured and the rest left plain - still readable, and
+   *  the click that opened it answers at once. `paint` below colours the rest
+   *  as well, in idle time, for a caller that hands it the element. */
+  const html = (text = "", name = "") => {
+    const grammar = grammarFor(name);
+    if (!grammar) return esc(text);
+    const cut = cutAt(text, 0, SYNC_LIMIT);
+    return colour(text.slice(0, cut), grammar) + esc(text.slice(cut));
+  };
+
+  /** Draw `text` into `element` coloured, without ever holding the thread for
+   *  more than one chunk: the first 120 KB at once, then the rest a chunk at a
+   *  time in idle callbacks, each appended as it is ready. Each chunk is its
+   *  own span, and a run only goes on while its last span is still the
+   *  element's last child - so drawing something else into the element, or
+   *  calling `paint` again, quietly ends the old run. */
+  const paint = (element, text = "", name = "") => {
+    if (!element) return;
+    const grammar = grammarFor(name);
+    if (!grammar || text.length > PAINT_LIMIT) { element.innerHTML = esc(text); return; }
+    let from = cutAt(text, 0, SYNC_LIMIT);
+    element.innerHTML = `<span>${colour(text.slice(0, from), grammar)}</span>`;
+    let last = element.lastChild;
+    const later = window.requestIdleCallback
+      ? (fn) => window.requestIdleCallback(fn, { timeout: 500 })
+      : (fn) => setTimeout(fn, 16);
+    const step = () => {
+      if (element.lastChild !== last || !element.isConnected) return;
+      const next = cutAt(text, from, 40000);
+      element.insertAdjacentHTML("beforeend", `<span>${colour(text.slice(from, next), grammar)}</span>`);
+      last = element.lastChild;
+      from = next;
+      if (from < text.length) later(step);
+    };
+    if (from < text.length) later(step);
+  };
+
   const IMAGES = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif", "apng", "svg"]);
 
   /** Whether the preview should draw this file rather than read it. */
   const isImage = (name = "") => IMAGES.has(extOf(name));
 
-  window.wintHighlight = { html, languageOf, isImage, extOf };
+  window.wintHighlight = { html, paint, languageOf, isImage, extOf };
 })();

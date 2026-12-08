@@ -39,7 +39,28 @@ window.wintI18n = (() => {
       .sort((a, b) => b.weight - a.weight);
   }
 
+  /** What each source string came out as, misses included. A string with no
+   *  exact catalog entry is tried against every pattern - a few thousand
+   *  regexes - before it is given back unchanged, and the observer below runs
+   *  this for every text node any render adds. A tool repainting a list of
+   *  two hundred rows in German was two hundred full regex sweeps per frame,
+   *  for the same two hundred strings it had already looked up the frame
+   *  before. Remembering the answer, including "no translation", makes the
+   *  second time a Map lookup. Bounded so a stream of unique strings (paths,
+   *  log lines, sizes) cannot grow it forever: past the cap the oldest entry
+   *  goes. Emptied whenever the language or its catalogs change. */
+  const MEMO_LIMIT = 5000;
+  const memo = new Map();
   function translated(source) {
+    const known = memo.get(source);
+    if (known !== undefined) return known;
+    const value = lookup(source);
+    if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value);
+    memo.set(source, value);
+    return value;
+  }
+
+  function lookup(source) {
     const exact = active[source] || english[source];
     if (exact) return exact;
     for (const pattern of patterns) {
@@ -137,6 +158,7 @@ window.wintI18n = (() => {
       try { active = await catalog(language); } catch { active = {}; }
     }
     rebuildPatterns();
+    memo.clear();
     document.documentElement.lang = language;
     document.documentElement.dir = language === "ar" ? "rtl" : "ltr";
     if (language !== "en") { translating = true; observe(); }

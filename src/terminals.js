@@ -679,6 +679,16 @@ function syncTerminalButton() {
       : "Open a terminal";
 }
 
+// While the process table is being read, the rows already known are drawn
+// as named skeletons - the name and PID the warning was raised with, greyed,
+// a shimmer where the path goes - so the popover opens on the click and it is
+// obvious those rows are still being checked. `orphanStopping` holds the PIDs
+// a Kill is under way for, so each row can say so and refuse a second click.
+let orphanChecking = false;
+let orphanCheckSeq = 0;
+let orphanKilling = false;
+const orphanStopping = new Set();
+
 function renderOrphanWarnings(error = "") {
   const wrap = document.getElementById("status-orphan-wrap");
   const button = document.getElementById("status-orphan");
@@ -693,15 +703,41 @@ function renderOrphanWarnings(error = "") {
     button.setAttribute("aria-expanded", "false");
     return;
   }
-  pop.innerHTML = `<header><strong>${processes.length} process${processes.length === 1 ? "" : "es"} still running</strong><button type="button" data-orphan-kill-all>Kill all</button></header>${processes.map((process) => `<div class="orphan-row"><strong>${termEsc(process.process || "Unknown process")} <span class="mono">${process.pid}</span></strong><small title="${termEsc(process.executablePath || "")}">${termEsc(process.executablePath || "Path unavailable")}</small><button type="button" data-orphan-kill="${process.pid}">Kill</button></div>`).join("")}${error ? `<div class="orphan-error">${termEsc(error)}</div>` : ""}`;
+  const head = orphanChecking
+    ? `Checking ${processes.length} process${processes.length === 1 ? "" : "es"}…`
+    : `${processes.length} process${processes.length === 1 ? "" : "es"} still running`;
+  const locked = orphanChecking || orphanKilling;
+  pop.innerHTML = `<header><strong>${head}</strong><button type="button" data-orphan-kill-all ${locked ? "disabled" : ""}>${orphanKilling ? "Stopping…" : "Kill all"}</button></header>${processes.map((process) => {
+    const stopping = orphanStopping.has(process.pid);
+    const path = orphanChecking
+      ? `<small aria-hidden="true"><span class="sk sk-line" style="width:70%;margin-top:3px"></span></small>`
+      : `<small title="${termEsc(process.executablePath || "")}">${termEsc(process.executablePath || "Path unavailable")}</small>`;
+    return `<div class="orphan-row"${orphanChecking || stopping ? ` style="opacity:.6"` : ""}><strong>${termEsc(process.process || "Unknown process")} <span class="mono">${process.pid}</span></strong>${path}<button type="button" data-orphan-kill="${process.pid}" ${locked ? "disabled" : ""}>${stopping ? `Stopping PID ${process.pid}…` : "Kill"}</button></div>`;
+  }).join("")}${error ? `<div class="orphan-error">${termEsc(error)}</div>` : ""}`;
 }
 
+/** Asks the process table which of the warned-about processes are still
+ *  there. A walk of every process on the machine, so it is drawn as it goes
+ *  rather than waited for: skeletons first, the real rows when it answers.
+ *  A read that fails keeps the list it had and says so in the popover. */
 async function refreshOrphanWarnings() {
   const expected = [...terms.orphanWarnings.values()];
   if (!expected.length) return renderOrphanWarnings();
-  const survivors = await term_dock_invoke("process_survivors", { expected }).catch(() => expected);
-  terms.orphanWarnings = new Map((survivors || []).map((process) => [process.pid, process]));
+  const seq = ++orphanCheckSeq;
+  orphanChecking = true;
   renderOrphanWarnings();
+  let error = "";
+  try {
+    const survivors = await term_dock_invoke("process_survivors", { expected });
+    if (seq === orphanCheckSeq) terms.orphanWarnings = new Map((survivors || []).map((process) => [process.pid, process]));
+  } catch (err) {
+    error = `Could not check which are still running: ${String(err)}`;
+  } finally {
+    if (seq === orphanCheckSeq) {
+      orphanChecking = false;
+      renderOrphanWarnings(error);
+    }
+  }
 }
 
 async function killOrphan(process) {
@@ -719,24 +755,51 @@ async function killOrphan(process) {
 function wireOrphanWarnings(button, pop) {
   if (button.dataset.wired) return;
   button.dataset.wired = "true";
-  button.onclick = async () => {
+  // The popover opens on the click. It used to wait for the process-table
+  // walk first, so the button did nothing visible for as long as that took.
+  button.onclick = () => {
     const opening = pop.hidden;
-    if (opening) await refreshOrphanWarnings();
     pop.hidden = !opening || terms.orphanWarnings.size === 0;
     button.setAttribute("aria-expanded", String(!pop.hidden));
+    if (opening && !pop.hidden) refreshOrphanWarnings();
   };
+  // Kills run one after another - each is its own guarded call, and a row the
+  // user did not click must not be taken with a tree. While they run every
+  // Kill button is disabled, the row under way says which PID it is
+  // stopping, and the status bar carries the count.
   pop.onclick = async (event) => {
     const one = event.target.closest("[data-orphan-kill]");
     const all = event.target.closest("[data-orphan-kill-all]");
     if (!one && !all) return;
+    if (orphanKilling || orphanChecking) return;
     const targets = one
       ? [terms.orphanWarnings.get(Number(one.dataset.orphanKill))].filter(Boolean)
       : [...terms.orphanWarnings.values()];
+    if (!targets.length) return;
+    const key = "terminal-orphan-kill";
+    orphanKilling = true;
+    const failures = [];
+    window.wintWork?.beginWork(key, targets.length === 1
+      ? `Stopping ${targets[0].process || "process"} (PID ${targets[0].pid})`
+      : `Stopping ${targets.length} leftover processes`);
     try {
-      for (const process of targets) await killOrphan(process);
-      renderOrphanWarnings();
-    } catch (error) {
-      renderOrphanWarnings(String(error));
+      for (const [index, process] of targets.entries()) {
+        orphanStopping.add(process.pid);
+        renderOrphanWarnings();
+        if (targets.length > 1) window.wintWork?.updateWork(key, `${index + 1} / ${targets.length} · PID ${process.pid}`);
+        try {
+          await killOrphan(process);
+        } catch (error) {
+          failures.push(`PID ${process.pid}: ${String(error)}`);
+        } finally {
+          orphanStopping.delete(process.pid);
+        }
+      }
+    } finally {
+      orphanKilling = false;
+      orphanStopping.clear();
+      window.wintWork?.endWork(key);
+      renderOrphanWarnings(failures.length ? `Could not stop ${failures.join(" · ")}` : "");
     }
   };
   document.addEventListener("pointerdown", (event) => {

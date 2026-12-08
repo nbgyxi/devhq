@@ -38,6 +38,16 @@ const SLOW_MS: u128 = 2_000;
 /// How often a stuck window is reported again while it stays stuck.
 const STILL_STUCK: Duration = Duration::from_secs(5);
 const MAX_BYTES: u64 = 512 * 1024;
+/// How long the window may be stuck before the user is asked whether to
+/// restart WinT. Past the five seconds after which Windows calls the window
+/// Not Responding, and long enough that an ordinary slow moment never asks.
+const ASK_AFTER: Duration = Duration::from_secs(15);
+/// After "keep waiting", how long until the same stall asks again.
+const ASK_AGAIN: Duration = Duration::from_secs(60);
+/// A stall that ended by itself is shown in the fault dialog from this long.
+const HANG_SHOWN: Duration = Duration::from_secs(10);
+/// A visible page that has not pulsed for this long is reloaded.
+const PAGE_RELOAD_AFTER: Duration = Duration::from_secs(10);
 /// How long a drag may hold the window before it is cancelled. Under the five
 /// seconds after which Windows offers to close a window that is not answering.
 const DRAG_CANCEL_AFTER: Duration = Duration::from_secs(3);
@@ -49,7 +59,7 @@ struct Job {
     at: Instant,
 }
 
-fn log_dir() -> Option<std::path::PathBuf> {
+pub(crate) fn log_dir() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     Some(std::path::PathBuf::from(local).join("WinT").join("logs"))
 }
@@ -58,7 +68,7 @@ pub fn log_path() -> Option<std::path::PathBuf> {
     Some(log_dir()?.join("health.log"))
 }
 
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     // Local wall-clock time is what a user comparing this against "it froze
     // around three" needs, and the offset is whatever Windows says it is.
     let now = SystemTime::now()
@@ -71,9 +81,50 @@ fn stamp() -> String {
 
 /// One line in the log. Never fails loudly: a diagnostic that takes the app
 /// down with it would be worse than the fault it is recording.
+///
+/// The drawing thread does not touch the disk, not even for this: a line it
+/// records is handed to a writer thread and it moves on. Every other thread
+/// writes its own line straight away, because the lines about a stall are
+/// written while the user may be seconds from killing WinT, and a line still
+/// in a queue when that happens is a line lost. A panic on the drawing thread
+/// is written straight away for the same reason: the process is ending.
 pub fn record(kind: &str, text: impl AsRef<str>) {
+    let mut line = format!("{} {:<9} {}\n", stamp(), kind, text.as_ref());
+    if kind != "PANIC" && on_main_thread() {
+        if let Some(writer) = writer() {
+            match writer.send(line) {
+                Ok(()) => return,
+                Err(unsent) => line = unsent.0,
+            }
+        }
+        // No writer thread could be started: a slow line beats a lost one.
+    }
+    write_line(&line);
+}
+
+/// The thread the drawing thread's lines are written on, started with the
+/// first of them.
+fn writer() -> Option<&'static std::sync::mpsc::Sender<String>> {
+    static WRITER: std::sync::OnceLock<Option<std::sync::mpsc::Sender<String>>> =
+        std::sync::OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::Builder::new()
+                .name("wint-health-log".into())
+                .spawn(move || {
+                    for line in rx {
+                        write_line(&line);
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+fn write_line(line: &str) {
     let Some(path) = log_path() else { return };
-    let line = format!("{} {:<9} {}\n", stamp(), kind, text.as_ref());
     let _ = (|| -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -140,14 +191,20 @@ pub fn start(version: &str) {
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "a panic with no message".into());
         record("PANIC", format!("{what} — at {where_at}"));
+        let in_flight = in_flight_summary();
         record(
             "PANIC",
             format!(
-                "blocking calls: {} — in flight: {}",
+                "blocking calls: {} — in flight: {in_flight}",
                 native_summary(),
-                in_flight_summary()
             ),
         );
+        // Off the main thread the panic ends one thread and WinT carries on,
+        // so the user is told what that cost them. On the main thread there
+        // is no carrying on; `recovery` leaves the note for the next run.
+        if !on_main_thread() {
+            crate::faults::panicked(&what, &where_at, &in_flight);
+        }
         // The default hook prints and, where it is asked to, captures the
         // backtrace; it runs after this so the log has the cause first.
         previous(info);
@@ -210,6 +267,12 @@ fn last_note() -> String {
 /// name and by which thread made them.
 /// The thread that draws the window, noted at startup.
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the calling thread is the one that draws the window.
+pub(crate) fn on_main_thread() -> bool {
+    let main = MAIN_THREAD.load(Ordering::SeqCst);
+    main != 0 && unsafe { windows::Win32::System::Threading::GetCurrentThreadId() } == main
+}
 
 /// A live handle to the thread that draws the window, so its stack can be
 /// walked while it is stuck. `GetCurrentThread` only ever returns a
@@ -600,9 +663,31 @@ pub fn watch(app: tauri::AppHandle) {
                 // freeze most worth having a line for.
                 let deadline = asked + Duration::from_secs(10);
                 let mut drag_cancelled = false;
+                let mut tick = Instant::now();
                 loop {
                     if answered.load(Ordering::SeqCst) || Instant::now() >= deadline {
                         break;
+                    }
+                    // A gap far longer than this loop's own 20 ms sleep is the
+                    // PC that slept, not the window: start the stall's clock
+                    // again, or waking up would ask to restart a WinT that is
+                    // perfectly fine.
+                    if tick.elapsed() >= Duration::from_secs(2) && stuck_since.is_some() {
+                        stuck_since = Some(Instant::now());
+                    }
+                    tick = Instant::now();
+                    // Long enough that only the user can say whether to wait.
+                    if let Some(since) = stuck_since {
+                        if since.elapsed() >= ASK_AFTER {
+                            ask_to_restart(
+                                format!(
+                                    "The WinT window has not responded for {} seconds.",
+                                    since.elapsed().as_secs()
+                                ),
+                                since,
+                                true,
+                            );
+                        }
                     }
                     // A drag stuck in another program (a browser that does not
                     // answer its drop handler, seen in Windows' own hang
@@ -676,7 +761,21 @@ pub fn watch(app: tauri::AppHandle) {
                             "recovered",
                             format!("the window answers again after {} ms", since.elapsed().as_millis()),
                         );
+                        *ASK_NOT_BEFORE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        if since.elapsed() >= HANG_SHOWN {
+                            crate::faults::raise(
+                                "WinT stopped responding for a while",
+                                format!(
+                                    "The window did not respond for {} seconds and has come back by itself. If something you clicked in that time did not happen, do it again.",
+                                    since.elapsed().as_secs()
+                                ),
+                                "The cause, if WinT could see it, is in App health.",
+                                None,
+                            );
+                        }
                     }
+                    // The question is moot once the window answers.
+                    dismiss_ask();
                     // Only with the drawing thread answering: every pulse
                     // reaches Rust through it, so while it is stuck every page
                     // would look stuck too, and the report above already
@@ -686,6 +785,92 @@ pub fn watch(app: tauri::AppHandle) {
             }
         })
         .ok();
+}
+
+/// A "WinT is not responding" question is on screen.
+static ASKING: AtomicBool = AtomicBool::new(false);
+/// The window came back while it was: the answer means nothing.
+static ASK_DISMISSED: AtomicBool = AtomicBool::new(false);
+/// The question is about the window's own thread, so the window answering
+/// again settles it. A question about pages is left for the user.
+static ASK_ABOUT_WINDOW: AtomicBool = AtomicBool::new(false);
+/// "Keep waiting" holds the next question back until then.
+static ASK_NOT_BEFORE: Mutex<Option<Instant>> = Mutex::new(None);
+const ASK_CAPTION: windows::core::PCWSTR = windows::core::w!("WinT is not responding");
+
+/// Ask the user whether to restart a WinT that has stopped answering.
+///
+/// The question cannot come from WinT's own window - that is what is stuck -
+/// so it is a plain Windows message box on a thread of its own, which has its
+/// own message loop and needs nothing from the stuck one. No is the default:
+/// a stray Enter must not throw away the user's windows. Yes starts a fresh
+/// WinT and ends this one (`recovery::restart_after_hang`).
+fn ask_to_restart(what: String, since: Instant, about_window: bool) {
+    if ASK_NOT_BEFORE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|at| Instant::now() < at)
+    {
+        return;
+    }
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    ASK_DISMISSED.store(false, Ordering::SeqCst);
+    ASK_ABOUT_WINDOW.store(about_window, Ordering::SeqCst);
+    record("hang", format!("{what} — asking whether to restart"));
+    let spawned = std::thread::Builder::new()
+        .name("wint-hang-question".into())
+        .spawn(move || {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST,
+                MB_YESNO,
+            };
+            let text = windows::core::HSTRING::from(format!(
+                "{what}\n\nRestart WinT now? Anything you have not saved in its windows will be lost.\n\nChoose No to keep waiting. If it is still stuck in a minute, WinT will ask again."
+            ));
+            let answer = unsafe {
+                MessageBoxW(
+                    None,
+                    &text,
+                    ASK_CAPTION,
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
+                )
+            };
+            ASKING.store(false, Ordering::SeqCst);
+            if ASK_DISMISSED.load(Ordering::SeqCst) {
+                record("hang", "the window answered again — closed the question");
+                return;
+            }
+            if answer == IDYES {
+                record("hang", "the user chose Restart");
+                crate::recovery::restart_after_hang(since.elapsed().as_secs());
+            } else {
+                record("hang", "the user chose to keep waiting");
+                *ASK_NOT_BEFORE.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(Instant::now() + ASK_AGAIN);
+            }
+        });
+    if spawned.is_err() {
+        ASKING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Close the question if it is up: the window is answering again. Called
+/// every second while it is, so a box that appeared a moment after the first
+/// attempt is closed by the next.
+fn dismiss_ask() {
+    if !ASKING.load(Ordering::SeqCst) || !ASK_ABOUT_WINDOW.load(Ordering::SeqCst) {
+        return;
+    }
+    ASK_DISMISSED.store(true, Ordering::SeqCst);
+    unsafe {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, IDNO, WM_COMMAND};
+        if let Ok(hwnd) = FindWindowW(windows::core::w!("#32770"), ASK_CAPTION) {
+            let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(IDNO.0 as usize), LPARAM(0));
+        }
+    }
 }
 
 /// Each page's own pulse, by webview label.
@@ -766,6 +951,8 @@ fn check_pages(app: &tauri::AppHandle) {
         *last = Some(Instant::now());
         gap
     };
+    // Pages stuck long enough to reload: label, page, seconds.
+    let mut reload: Vec<(String, String, u64)> = Vec::new();
     // Newly stuck pages, and every stuck page when a "still" line is due.
     let mut fresh: Vec<String> = Vec::new();
     let mut still: Vec<String> = Vec::new();
@@ -784,6 +971,11 @@ fn check_pages(app: &tauri::AppHandle) {
         let mut stuck = 0usize;
         let mut due = false;
         for (label, page) in pages.iter_mut() {
+            if page.visible
+                && page.stuck_since.is_some_and(|since| since.elapsed() >= PAGE_RELOAD_AFTER)
+            {
+                reload.push((label.clone(), page.page.clone(), page.stuck_since.map_or(0, |at| at.elapsed().as_secs())));
+            }
             // A hidden or minimised page has its timers throttled by the
             // engine; silence from it is expected, not a fault.
             if !page.visible {
@@ -816,8 +1008,41 @@ fn check_pages(app: &tauri::AppHandle) {
         if stuck == 0 || stuck < visible {
             visible = 0;
         }
+        // A page about to be reloaded starts its clock again: it gets a fresh
+        // PAGE_RELOAD_AFTER to come back before it is tried again.
+        if visible == 0 {
+            for (label, _, _) in &reload {
+                if let Some(page) = pages.get_mut(label) {
+                    page.at = Instant::now();
+                    page.stuck_since = None;
+                    page.reported = None;
+                }
+            }
+        }
     }
     let all = visible > 0;
+    if all {
+        // Not one page's script: reloading pages would only lose what is in
+        // them. Whatever holds all of them is outside what a page can fix, so
+        // the user decides, as for a stuck window.
+        if longest >= ASK_AFTER {
+            ask_to_restart(
+                format!("Every WinT window has stopped responding for {} seconds.", longest.as_secs()),
+                Instant::now().checked_sub(longest).unwrap_or_else(Instant::now),
+                false,
+            );
+        }
+    } else {
+        for (label, page, secs) in reload {
+            if !crate::recovery::reload_stuck_page(app, &label, &page, secs) {
+                ask_to_restart(
+                    format!("A WinT window ({page}) stopped responding, and reloading it did not help."),
+                    Instant::now().checked_sub(Duration::from_secs(secs)).unwrap_or_else(Instant::now),
+                    false,
+                );
+            }
+        }
+    }
     if !fresh.is_empty() {
         // One line per episode, not one per page per tick: the list of who is
         // stuck is the fact, and what was stuck around them is the cause.

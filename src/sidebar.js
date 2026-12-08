@@ -89,13 +89,43 @@
     taskbar.querySelector("small").textContent = state.taskbarAutoHidden ? "Show taskbar" : "Hide taskbar";
   }
 
-  async function ask(command, args) {
+  // Closing or moving the bar is a round trip to Rust, which re-registers
+  // the app bar with Windows and waits for the shell to give the space back -
+  // long enough that a click with nothing to show for it gets clicked again.
+  // The button says what it is doing from the click (its label, greyed and
+  // disabled so a second click is not a second request) and is put back in
+  // `finally`, whichever way the call ended. A failure is said on the label
+  // too, where the eye already is.
+  async function ask(command, args, button = null, pending = "") {
+    const label = button?.querySelector("small");
+    const text = label ? (label.dataset.text || label.textContent) : "";
+    if (button) {
+      if (button.disabled) return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      button.style.opacity = ".55";
+      if (label && pending) label.textContent = pending;
+    }
+    let failure = null;
     try {
       state = await invoke(command, args);
       paint();
     } catch (error) {
+      failure = error;
       geometry.textContent = String(error);
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        button.style.opacity = "";
+        // paint() may already have written the label's new state (the
+        // taskbar button's does); only a label still saying what it was
+        // doing is put back.
+        if (label && pending && label.textContent === pending) label.textContent = text;
+        if (failure !== null) flash(button, failure);
+      }
     }
+    return failure === null;
   }
 
   // A launcher that fails says so on its own label for a few seconds, rather
@@ -116,10 +146,10 @@
     if (!button) return;
     const action = button.dataset.action;
     if (action === "start") return invoke("sidebar_start_menu").catch(() => {});
-    if (action === "close") return ask("sidebar_close");
-    if (action === "taskbar") return toggleTaskbar();
+    if (action === "close") return ask("sidebar_close", undefined, button, "Closing…");
+    if (action === "taskbar") return toggleTaskbar(button);
     if (action === "tray") return invoke("sidebar_hidden_icons").catch((error) => flash(button, error));
-    if (action === "edge") return ask("sidebar_configure", { edge: state.edge === "left" ? "right" : "left" });
+    if (action === "edge") return ask("sidebar_configure", { edge: state.edge === "left" ? "right" : "left" }, button, "Moving…");
     // The rest open WinT's own windows; the sidebar is only the launcher.
     if (action === "search") return invoke("search_show", {}).catch(() => {});
     if (action === "terminal") return openTerminal(button);
@@ -292,8 +322,28 @@
   const audioStreamList = document.querySelector("[data-audio-stream-list]");
   let mediaBusy = false;
   let lastMediaSaved = "";
+  // `media_state` asks Windows' media session manager, which can take seconds
+  // to answer when a player is busy or hung. This is polled every two
+  // seconds, and nothing stopped a new poll starting while the last was still
+  // waiting - so a slow player piled up calls behind each other, each one
+  // repainting the bar with an answer older than the one before. One at a
+  // time now; a refresh asked for while one is out (after a play or pause
+  // click, say) runs once when it lands, rather than being dropped.
+  let mediaRefreshing = false;
+  let mediaRefreshAgain = false;
   async function refreshMedia() {
     if (mediaBusy) return;
+    if (mediaRefreshing) { mediaRefreshAgain = true; return; }
+    mediaRefreshing = true;
+    mediaRefreshAgain = false;
+    try {
+      await readMedia();
+    } finally {
+      mediaRefreshing = false;
+      if (mediaRefreshAgain) { mediaRefreshAgain = false; setTimeout(refreshMedia, 0); }
+    }
+  }
+  async function readMedia() {
     if (settings.mediaMode === "never") { mediaPlayer.hidden = true; return; }
     try {
       const [media, streams] = await Promise.all([
@@ -377,9 +427,18 @@
     }
     const mute = event.target.closest("[data-audio-mute]");
     if (mute) {
+      if (mute.disabled) return;
       mute.disabled = true;
-      await invoke("media_audio_mute", { pid: Number(mute.dataset.audioMute), muted: mute.dataset.muted !== "true" }).catch((error) => flash(mute, error));
-      mediaBusy = false; return refreshMedia();
+      try {
+        await invoke("media_audio_mute", { pid: Number(mute.dataset.audioMute), muted: mute.dataset.muted !== "true" });
+      } catch (error) {
+        flash(mute, error);
+      } finally {
+        // The refresh normally rebuilds this row, but one that fails leaves
+        // it in place - so it is handed back here rather than left disabled.
+        mute.disabled = false;
+      }
+      return refreshMedia();
     }
     const openStream = event.target.closest("[data-audio-open]");
     if (openStream) {
@@ -421,9 +480,12 @@
 
   // The taskbar button flips the same setting the tool page's checkbox does,
   // and saves it, so the next dock remembers the choice.
-  async function toggleTaskbar() {
+  async function toggleTaskbar(button = null) {
     const hide = !state.taskbarAutoHidden;
-    await ask("sidebar_configure", { hideTaskbar: hide, hideCompletely: settings.hideTaskbarCompletely === true });
+    // Only a change Windows took is saved as the new setting; a refused one
+    // is said on the button and leaves the setting as it was.
+    const ok = await ask("sidebar_configure", { hideTaskbar: hide, hideCompletely: settings.hideTaskbarCompletely === true }, button, hide ? "Hiding…" : "Showing…");
+    if (!ok) return;
     applySettings({ ...settings, hideTaskbar: hide });
     persistSettings().catch(() => {});
   }

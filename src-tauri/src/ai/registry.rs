@@ -388,7 +388,7 @@ pub fn verify_agent(id: &str) -> AgentCheck {
 fn version_of(path: &std::path::Path) -> String {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let script = path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
@@ -399,14 +399,12 @@ fn version_of(path: &std::path::Path) -> String {
     } else {
         Command::new(path)
     };
-    cmd.arg("--version").stdin(Stdio::null());
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
-    cmd.output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| crate::term::version_line(&String::from_utf8_lossy(&out.stdout)))
-        .unwrap_or_default()
+    // With a time limit, like every other `--version` WinT asks: a shim that
+    // stops to ask something would otherwise hold Settings' check - and the
+    // promise behind it - for good. No answer in time reads as "will not run".
+    crate::term::version_within(cmd)
 }
 
 /// Starts an agent's own sign-in, in a console window of its own.

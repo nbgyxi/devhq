@@ -30,7 +30,15 @@ use windows::Win32::Foundation::HWND;
 
 use crate::off_thread;
 
+/// The windows Focus mode hid. Held only for in-memory reads and updates —
+/// never across enumerating windows, asking a window about itself or touching
+/// the disk — because `focus_mode_state` reads it to answer the rail, and a
+/// lock that waits on a slow disk or a busy app makes the rail wait as well.
 static HIDDEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// Taken by whoever writes `focus-hidden.json`, so two writers cannot land
+/// out of order. Each one writes the list as it is once it holds this, not as
+/// it was when it asked, so the last write is always the newest list.
+static HIDDEN_FILE: Mutex<()> = Mutex::new(());
 static SETTINGS: Mutex<Option<FocusSettings>> = Mutex::new(None);
 /// Windows seen lately, keyed by exe and title together.
 static RECENT: Mutex<Option<HashMap<String, SeenWindow>>> = Mutex::new(None);
@@ -106,7 +114,11 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-fn remember_hidden(hidden: &[isize]) {
+/// Write the hidden list to disk as it stands now. Slow, so never with
+/// `HIDDEN` held: the list is copied out under it and written after.
+fn remember_hidden() {
+    let _writing = HIDDEN_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if hidden.is_empty() {
         if let Some(file) = data_file("focus-hidden.json") {
             let _ = std::fs::remove_file(file);
@@ -115,21 +127,26 @@ fn remember_hidden(hidden: &[isize]) {
     }
     write_file(
         "focus-hidden.json",
-        serde_json::to_string(hidden).unwrap_or_default(),
+        serde_json::to_string(&hidden).unwrap_or_default(),
     );
 }
 
+/// The rules, read from disk the first time. The file is read with the lock
+/// released, so a save never waits behind a first load; a save that landed
+/// meanwhile is newer than the file and wins.
 fn load_settings() -> FocusSettings {
-    let mut cached = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(settings) = cached.as_ref() {
+    if let Some(settings) = SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return settings.clone();
     }
-    let settings: FocusSettings = data_file("focus-mode.json")
+    let read: FocusSettings = data_file("focus-mode.json")
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    *cached = Some(settings.clone());
-    settings
+    SETTINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert(read)
+        .clone()
 }
 
 fn exe_stem(path: &str) -> String {
@@ -187,20 +204,26 @@ fn hide_matching(sidebar: isize) -> FocusState {
             hidden_apps: Vec::new(),
         };
     }
-    let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
-    for window in open_windows(sidebar) {
-        if !matches(&window.title, &window.exe, &apps, &words) {
-            continue;
+    // Found first, with nothing locked: enumerating windows asks every one of
+    // them about itself, and that is the slow part.
+    let matching: Vec<isize> = open_windows(sidebar)
+        .into_iter()
+        .filter(|window| matches(&window.title, &window.exe, &apps, &words))
+        .filter_map(|window| window.id.parse::<isize>().ok())
+        .collect();
+    let hidden = {
+        let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+        for &raw in &matching {
+            if !hidden.contains(&raw) {
+                hidden.push(raw);
+            }
         }
-        let Ok(raw) = window.id.parse::<isize>() else {
-            continue;
-        };
-        // Written down before it is hidden, never after: a WinT that dies
-        // between the two must still know about every window it hid.
-        if !hidden.contains(&raw) {
-            hidden.push(raw);
-            remember_hidden(&hidden);
-        }
+        hidden.clone()
+    };
+    // Written down before they are hidden, never after: a WinT that dies
+    // between the two must still know about every window it hid.
+    remember_hidden();
+    for &raw in &matching {
         unsafe {
             let _ = ShowWindowAsync(HWND(raw as *mut c_void), SW_HIDE);
         }
@@ -257,7 +280,7 @@ fn reveal(handles: &[isize]) -> usize {
 fn reveal_all() -> FocusState {
     let handles = std::mem::take(&mut *HIDDEN.lock().unwrap_or_else(|e| e.into_inner()));
     let shown = reveal(&handles);
-    remember_hidden(&[]);
+    remember_hidden();
     FocusState {
         hidden: 0,
         hidden_apps: Vec::new(),
@@ -310,13 +333,22 @@ pub async fn focus_mode_toggle(app: AppHandle) -> Result<FocusState, String> {
     Ok(state)
 }
 
+/// Reading each hidden window's app key asks the window (and its process)
+/// about itself, so it is done off the async runtime like every other window
+/// query here.
 #[tauri::command]
 pub async fn focus_mode_state() -> FocusState {
-    FocusState {
+    off_thread(|| FocusState {
         hidden: hidden_count(),
         hidden_apps: hidden_apps(),
         message: String::new(),
-    }
+    })
+    .await
+    .unwrap_or_else(|| FocusState {
+        hidden: hidden_count(),
+        hidden_apps: Vec::new(),
+        message: String::new(),
+    })
 }
 
 #[tauri::command]
@@ -471,9 +503,12 @@ pub async fn focus_mode_show(app: AppHandle, id: String) -> Result<FocusState, S
     let raw: isize = id.parse().map_err(|_| "Not a window.".to_string())?;
     let state = off_thread(move || {
         reveal(&[raw]);
-        let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
-        hidden.retain(|&known| known != raw);
-        remember_hidden(&hidden);
+        let hidden = {
+            let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+            hidden.retain(|&known| known != raw);
+            hidden.clone()
+        };
+        remember_hidden();
         FocusState {
             hidden: hidden.len(),
             hidden_apps: app_keys(&hidden),
@@ -549,8 +584,23 @@ fn record(open: &[crate::appbar::OpenWindow]) {
 }
 
 /// On the way out: nothing may stay hidden once WinT is gone.
+///
+/// Called on the main thread as the app exits, and putting the windows back
+/// talks to Explorer (`ITaskbarList::AddTab`) and the disk. So it runs on a
+/// thread of its own and is waited for, but only so long: a busy Explorer
+/// still gets every window back, a hung one cannot keep WinT from closing.
+/// Whatever is cut short stays in `focus-hidden.json` for the next start.
 pub(crate) fn teardown() {
-    reveal_all();
+    let (done, finished) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("wint-focus-teardown".into())
+        .spawn(move || {
+            reveal_all();
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        let _ = finished.recv_timeout(Duration::from_millis(1500));
+    }
 }
 
 /// On start: a WinT that died with windows hidden left their handles behind.

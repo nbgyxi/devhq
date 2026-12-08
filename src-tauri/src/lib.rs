@@ -38,6 +38,7 @@ mod focus_mode;
 mod gemini;
 pub mod git;
 pub mod github;
+pub mod faults;
 pub mod health;
 #[cfg(windows)]
 pub mod indicators;
@@ -814,7 +815,7 @@ fn take_startup_tool(state: tauri::State<'_, PendingTool>) -> Option<String> {
     state.0.lock().ok()?.take()
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct TrayTool {
     id: String,
@@ -832,7 +833,17 @@ fn tray_set_recent_tools(app: AppHandle, tools: Vec<TrayTool>) -> Result<(), Str
             .resource_dir()
             .ok()
             .map(|path| path.join("tool-icons"));
-        jump_list::set_recent_tools(&tools, packaged_icons)?;
+        // The Jump List is Explorer's, and this runs on the drawing thread:
+        // writing it is a COM conversation with a process that is not ours,
+        // and waiting for it here froze the window whenever Explorer was
+        // slow. Nothing on screen depends on it having landed, so it is
+        // written on a thread of its own and only a failure is noted.
+        let jump_tools = tools.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = jump_list::set_recent_tools(&jump_tools, packaged_icons) {
+                health::record("jump list", error);
+            }
+        });
     }
 
     let mut menu = MenuBuilder::new(&app).text("tray-open", "Open WinT");
@@ -1012,6 +1023,25 @@ fn focus_page_after_activation(window: &tauri::Window) {
     });
 }
 
+/// Exit chores, on a thread of their own, waited for at most `deadline`. The
+/// drawing thread is the one calling, and a chore stuck on another process
+/// must not turn closing WinT into a hang.
+fn shutdown_within(deadline: std::time::Duration, chores: impl FnOnce() + Send + 'static) {
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new()
+        .name("wint-shutdown".into())
+        .spawn(move || {
+            chores();
+            let _ = done.send(());
+        });
+    if started.is_ok() && finished.recv_timeout(deadline).is_err() {
+        health::record(
+            "exit",
+            format!("shutdown chores were still running after {} ms — leaving without them", deadline.as_millis()),
+        );
+    }
+}
+
 /// Runs blocking work off the UI thread. Every command that touches the disk or
 /// spawns a process goes through here, because a synchronous `#[tauri::command]`
 /// runs on the main thread and freezes the window for as long as it takes.
@@ -1058,9 +1088,15 @@ fn off_thread_origin(at: &'static std::panic::Location<'static>) -> &'static str
 /// The health log's tail, and what the app is doing right now.
 #[tauri::command]
 async fn health_report() -> health::Report {
+    // The fallback must not read the log again: that is what just failed.
     off_thread(|| health::report(400))
         .await
-        .unwrap_or_else(|| health::report(0))
+        .unwrap_or_else(|| health::Report {
+            path: String::new(),
+            lines: vec!["The health log could not be read.".into()],
+            in_flight: String::new(),
+            uptime: 0,
+        })
 }
 
 /// Show the health log in Explorer, so it can be read, kept or sent on.
@@ -1209,6 +1245,34 @@ async fn feedback_submit(
 ) -> Result<feedback::Receipt, String> {
     report.environment = Some(environment(&app, report.environment.as_deref()));
     off_thread(move || feedback::submit(&report))
+        .await
+        .unwrap_or_else(|| Err("The report could not be sent.".into()))
+}
+
+/// Send Report in the fault dialog. Waits for the broker, like the feedback
+/// form, so the dialog can say whether it arrived. Unlike the automatic report
+/// a script error already earns, this one is sent even if that fault was
+/// reported before: the user asked for it.
+#[tauri::command]
+async fn fault_report(
+    app: AppHandle,
+    title: String,
+    detail: String,
+    page: String,
+    environment: Option<String>,
+) -> Result<(), String> {
+    let report = feedback::Report {
+        kind: "bug".into(),
+        title: feedback::redact(&title).chars().take(200).collect(),
+        description: Some(feedback::redact(&detail)),
+        severity: Some("high".into()),
+        area: Some(page.clone()),
+        category: None,
+        reporter: None,
+        environment: Some(self::environment(&app, environment.as_deref())),
+        page: Some(format!("/{page}")),
+    };
+    off_thread(move || feedback::submit(&report).map(|_| ()))
         .await
         .unwrap_or_else(|| Err("The report could not be sent.".into()))
 }
@@ -1423,7 +1487,10 @@ async fn ai_agent_signin(id: String) -> Result<(), String> {
 /// Turns one model on or off for every place that offers models.
 #[tauri::command]
 async fn ai_model_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
-    ai::registry::set_enabled(&app, id, enabled)
+    // A settings file write: off the shared workers, like every other.
+    off_thread(move || ai::registry::set_enabled(&app, id, enabled))
+        .await
+        .unwrap_or_else(|| Err("The setting could not be saved.".into()))
 }
 
 /// Checks one agent CLI properly: that it is there, that it runs, and where
@@ -1443,7 +1510,9 @@ async fn ai_agent_verify(id: String) -> ai::registry::AgentCheck {
 
 #[tauri::command]
 async fn ai_model_select(app: AppHandle, id: String) -> Result<(), String> {
-    ai::registry::select(&app, id)
+    off_thread(move || ai::registry::select(&app, id))
+        .await
+        .unwrap_or_else(|| Err("The choice could not be saved.".into()))
 }
 
 #[tauri::command]
@@ -2388,16 +2457,27 @@ async fn explorer_list(
 
 #[tauri::command]
 async fn explorer_watch(window: tauri::Window, path: String) -> Result<(), String> {
+    // Opening a watch is a directory handle on the folder, and the folder can
+    // be a share that went away or a USB stick that is spinning up: seconds,
+    // on a thread of its own rather than one of the few every command shares.
+    off_thread(move || explorer_watch_now(window, path))
+        .await
+        .unwrap_or_else(|| Err("The folder watcher stopped unexpectedly.".into()))
+}
+
+fn explorer_watch_now(window: tauri::Window, path: String) -> Result<(), String> {
     use notify::{RecommendedWatcher, RecursiveMode, Watcher};
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static WATCHERS: OnceLock<Mutex<HashMap<String, RecommendedWatcher>>> = OnceLock::new();
     let label = window.label().to_string();
     let watchers = WATCHERS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut held = watchers
-        .lock()
-        .map_err(|_| "The folder watcher is unavailable.".to_string())?;
-    held.remove(&label);
+    // Every Files window shares this map, so it is only held to take a
+    // watcher out or put one in. Dropping a watcher waits for its thread, and
+    // making one opens the folder; neither happens with the map locked, or one
+    // window's slow drive would hold up every other window's navigation.
+    let previous = watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(&label);
+    drop(previous);
     if path.is_empty() || !std::path::Path::new(&path).is_dir() {
         return Ok(());
     }
@@ -2421,7 +2501,11 @@ async fn explorer_watch(window: tauri::Window, path: String) -> Result<(), Strin
     watcher
         .watch(std::path::Path::new(&path), RecursiveMode::NonRecursive)
         .map_err(|error| format!("That folder cannot be watched. {error}"))?;
-    held.insert(label, watcher);
+    let replaced = watchers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(label, watcher);
+    drop(replaced);
     Ok(())
 }
 
@@ -3309,7 +3393,16 @@ thread. A DNS query that times out must cost the window nothing. */
 async fn dns_lookup(name: String, server: String, types: Vec<String>) -> dns::Lookup {
     off_thread(move || dns::lookup(&name, &server, &types))
         .await
-        .unwrap_or_else(|| dns::lookup("", "", &[]))
+        // Not a second lookup on this thread after the first one failed.
+        .unwrap_or_else(|| dns::Lookup {
+            name: String::new(),
+            server: String::new(),
+            server_label: String::new(),
+            ms: 0,
+            rcode: String::new(),
+            records: Vec::new(),
+            error: "The lookup stopped because of an internal error.".into(),
+        })
 }
 
 /// The same question put to this machine's resolver and to the public ones, so
@@ -3339,7 +3432,7 @@ async fn dns_flush() -> String {
 async fn dns_hosts_read() -> dns::HostsFile {
     off_thread(dns::hosts_read)
         .await
-        .unwrap_or_else(dns::hosts_read)
+        .unwrap_or_else(|| hosts_unread("The hosts file could not be read."))
 }
 
 /// Writes the hosts file back, taking a copy first and asking Windows for
@@ -3353,8 +3446,23 @@ async fn dns_hosts_write(request: dns::HostsWrite) -> dns::HostsWriteResult {
             elevated: false,
             backup: String::new(),
             error: "The write did not finish.".into(),
-            file: dns::hosts_read(),
+            file: hosts_unread("The hosts file could not be read back."),
         })
+}
+
+/// What the hosts tool is given when reading the file failed outright. The
+/// read is not tried again here: that would be the same work, inline, on one
+/// of the threads every command shares, right after it went wrong.
+fn hosts_unread(error: &str) -> dns::HostsFile {
+    dns::HostsFile {
+        path: String::new(),
+        text: String::new(),
+        lines: Vec::new(),
+        writable: false,
+        elevated: false,
+        backups: Vec::new(),
+        error: error.into(),
+    }
 }
 
 /// The text of one of the copies this tool took, so a restore can be staged
@@ -3573,9 +3681,13 @@ async fn keep_awake_set(
     .unwrap_or_else(|| Err("The keep-awake hold did not finish.".into()))
 }
 
+/// Async, so it never runs on the drawing thread: the first call reads the
+/// saved schedule and starts the keep-awake worker.
 #[tauri::command]
-fn keep_awake_status() -> windows_tools::KeepAwakeResult {
-    windows_tools::keep_awake_status()
+async fn keep_awake_status() -> windows_tools::KeepAwakeResult {
+    off_thread(windows_tools::keep_awake_status)
+        .await
+        .unwrap_or_default()
 }
 
 /// The hours to hold the machine awake, from the tool or from settings. Both
@@ -3797,6 +3909,7 @@ pub fn run() {
             // this run writes to, then the watchdog on the thread that draws
             // the window.
             health::start(&app.package_info().version.to_string());
+            faults::start(app.handle().clone());
             health::watch(app.handle().clone());
             // And the way back up: a relaunch from a fatal panic, and Windows
             // asked to restart WinT after a crash it did not see coming. The
@@ -4020,6 +4133,9 @@ pub fn run() {
             ai_agent_signin,
             app_version,
             app_recovered,
+            faults::faults_pending,
+            faults::fault_claim,
+            fault_report,
             feedback_submit,
             feedback_configured,
             project_run_command,
@@ -4425,6 +4541,9 @@ pub fn run() {
             // The main window going away means the app is going away, so every
             // shell goes with it — a popped-out terminal must never outlive it.
             if window.label() == "main" {
+                // Leaving on purpose: nothing from here on is a crash to come
+                // back from.
+                recovery::disarm();
                 // Destroy bypasses each pop-out's close-to-dock handler; there
                 // is no main window left to receive that handoff.
                 for (label, child) in window.app_handle().webview_windows() {
@@ -4446,14 +4565,23 @@ pub fn run() {
                 // Nothing Focus mode hid may outlive WinT.
                 #[cfg(windows)]
                 focus_mode::teardown();
-                term::shutdown();
-                // A pktmon session outliving the window would go on
-                // filtering this machine's traffic with nothing left to
-                // show for it.
-                network::shutdown();
-                // The tracker flushes on a timer while it samples; whatever
-                // the last flush missed is written down here.
-                time_tracker::shutdown();
+                // Ending shells, stopping a capture and writing the tracker
+                // down are waits on other processes and on the disk, and this
+                // is the drawing thread: a terminal whose writer was stuck in
+                // a full pipe used to hold the exit for good, with a window
+                // that would neither answer nor close. They run on a thread
+                // of their own and get a few seconds; what has not finished
+                // by then is left behind rather than the user kept waiting.
+                shutdown_within(std::time::Duration::from_secs(3), || {
+                    term::shutdown();
+                    // A pktmon session outliving the window would go on
+                    // filtering this machine's traffic with nothing left to
+                    // show for it.
+                    network::shutdown();
+                    // The tracker flushes on a timer while it samples; whatever
+                    // the last flush missed is written down here.
+                    time_tracker::shutdown();
+                });
                 // Closing the window is closing the app. The hidden Search and
                 // Clipboard windows would otherwise hold the event loop open,
                 // leaving a process with no way back to a window: the tray icon
@@ -4492,6 +4620,9 @@ pub fn run() {
         ai_agent_signin,
         app_version,
         app_recovered,
+        faults::faults_pending,
+        faults::fault_claim,
+        fault_report,
         feedback_submit,
         feedback_configured,
         project_run_command,
@@ -4690,14 +4821,32 @@ pub fn run() {
         workspace::workspace_attach_text
     ]);
 
-    builder
-        .build(tauri::generate_context!())
-        .expect("error while running WinT")
-        .run(|_app, event| {
-            // The torrent engine is a child process, so it has to be told to
-            // go; otherwise it outlives WinT and keeps seeding invisibly.
-            if matches!(event, tauri::RunEvent::Exit) {
-                torrent::shutdown();
+    // A start that fails is said, not panicked: `expect` here ended in a panic
+    // on the drawing thread, which the crash recovery took for a crash and
+    // answered by starting WinT again - into the same failure.
+    let app = match builder.build(tauri::generate_context!()) {
+        Ok(app) => app,
+        Err(error) => {
+            recovery::disarm();
+            health::record("start", format!("WinT could not start: {error}"));
+            #[cfg(windows)]
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+                let text = windows::core::HSTRING::from(format!(
+                    "WinT could not start.\n\n{error}\n\nThe details are in WinT's health log."
+                ));
+                MessageBoxW(None, &text, windows::core::w!("WinT"), MB_OK | MB_ICONERROR);
             }
-        });
+            std::process::exit(1);
+        }
+    };
+    app.run(|_app, event| {
+        // The torrent engine is a child process, so it has to be told to go;
+        // otherwise it outlives WinT and keeps seeding invisibly. Bounded like
+        // the other exit chores: a stuck engine must not keep WinT alive.
+        if matches!(event, tauri::RunEvent::Exit) {
+            recovery::disarm();
+            shutdown_within(std::time::Duration::from_secs(2), torrent::shutdown);
+        }
+    });
 }

@@ -206,7 +206,11 @@ function confirmLeave() {
         icon: "scan_delete",
         tone: "danger",
       })
-    : Promise.resolve(window.confirm("Stop the active disk scan and leave?"));
+    // Never the browser's `confirm()`, which freezes the page - the scan's
+    // own progress included - until it is answered. Every page that hosts
+    // this tool loads WinT's dialog; if it is somehow missing, the scan is
+    // kept and the fault is shown, rather than stopping it unasked.
+    : (window.wintErrorLog?.fault("Could not ask before leaving", "The confirmation dialog did not load, so the disk scan was kept running. Stop it first to leave."), Promise.resolve(false));
   leavePrompt = ask.then((choice) => {
     if (choice === "alternate") {
       window.wintShell?.popOutTool?.("disk-space");

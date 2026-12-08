@@ -772,13 +772,31 @@ function firstRunLanguage() {
         return;
       }
       if (language === "selected") language = overlay.querySelector("select").value;
+      // The choice answers in this frame - buttons off, the wait named - and
+      // the overlay always goes, whatever the catalog does. It used to sit
+      // there for good if the language file failed or never arrived, and this
+      // is the very first screen a new install shows: a dead end before the
+      // app had even started. A catalog that has not come in a few seconds is
+      // left to finish behind the app, which simply draws in English until it
+      // lands.
+      overlay.onclick = null;
+      for (const control of overlay.querySelectorAll("button,select")) control.disabled = true;
+      button.textContent = "Loading language…";
       state.language = language;
       state.languageChosen = true;
       savePrefs();
       applyLanguage();
-      await window.wintI18n?.setLanguage(language);
-      overlay.remove();
-      resolve();
+      try {
+        await Promise.race([
+          Promise.resolve(window.wintI18n?.setLanguage(language)),
+          new Promise((done) => setTimeout(done, 5000)),
+        ]);
+      } catch (error) {
+        window.wintErrorLog?.report?.("first-run language", error);
+      } finally {
+        overlay.remove();
+        resolve();
+      }
     };
   });
 }
@@ -1848,11 +1866,41 @@ function restoreScanCache(cache) {
 }
 
 /** Swaps a stub for the real thing, in the list and in the index. */
+/** path -> where that project sits in `state.projects`, for the array it was
+ *  built from. A scan streams every project through replaceProject, and each
+ *  one used to find its own slot with indexOf - a walk of the whole list per
+ *  project, so a folder of two thousand was four million comparisons spread
+ *  over the scan, all on the thread that draws the window. The map is built
+ *  once per list and trusted only after checking the slot really holds the
+ *  project, so a list rebuilt or reordered elsewhere is simply re-indexed. */
+let projectSlots = new Map();
+let projectSlotsFor = null;
+function indexProjects() {
+  projectSlots = new Map();
+  state.projects.forEach((project, index) => projectSlots.set(project.path, index));
+  projectSlotsFor = state.projects;
+}
+function projectSlot(project) {
+  if (!project) return -1;
+  if (projectSlotsFor !== state.projects) indexProjects();
+  let index = projectSlots.get(project.path);
+  if (index !== undefined && state.projects[index] === project) return index;
+  indexProjects();
+  index = projectSlots.get(project.path);
+  return index !== undefined && state.projects[index] === project ? index : -1;
+}
+
 function replaceProject(project, previous) {
   aliasProject(project); // aliased in demo mode, the real strings otherwise
-  const index = previous ? state.projects.indexOf(previous) : -1;
-  if (index >= 0) state.projects[index] = project;
-  else state.projects.push(project);
+  const index = projectSlot(previous);
+  if (index >= 0) {
+    state.projects[index] = project;
+    if (previous.path !== project.path) projectSlots.delete(previous.path);
+    projectSlots.set(project.path, index);
+  } else {
+    state.projects.push(project);
+    if (projectSlotsFor === state.projects) projectSlots.set(project.path, state.projects.length - 1);
+  }
   state.byPath.set(project.path, project);
   if (state.activeView === "git") syncGitRepositories();
   touchCard(project);
@@ -2305,6 +2353,30 @@ function setEmbeddedToolAwake(id, awake) {
   }).catch(() => {});
 }
 
+/** A native webview call that is not allowed to hang the tool lock.
+ *
+ *  Creating, showing, hiding and destroying a tool's webview all take
+ *  `embeddedToolOpening`, so that two of them never touch the native window
+ *  tree at once. That is right - and it meant one call that never came back
+ *  (a webview wedged mid-close, a renderer that died during create) held the
+ *  lock forever: every later click on a tool was parked behind it and the
+ *  tool area simply stopped changing, with nothing on screen to say why.
+ *  Each call now races a deadline. Past it the call is treated as failed -
+ *  the open path drops into its ordinary "could not open" screen with Try
+ *  again - and the lock is released in the caller's finally. Showing gets
+ *  longer than the rest because a first show builds a WebView2 from nothing. */
+const EMBEDDED_TOOL_CALL_MS = 4000;
+const EMBEDDED_TOOL_CREATE_MS = 8000;
+function embeddedToolCall(command, args, ms = EMBEDDED_TOOL_CALL_MS) {
+  let timer = 0;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(
+      `Windows did not answer ${command.replace(/^tool_embedded_/, "").replace(/_/g, " ")} for this tool within ${Math.round(ms / 1000)} s.`
+    )), ms);
+  });
+  return Promise.race([invoke(command, args), deadline]).finally(() => clearTimeout(timer));
+}
+
 /** Tools whose webview was built before anything asked to see it, and which
  *  therefore still have to be put to sleep once they finish booting. */
 const embeddedToolWarmingIds = new Set();
@@ -2333,7 +2405,7 @@ async function warmEmbeddedTool(id) {
   // open path takes, so a click landing mid-warm waits rather than races.
   embeddedToolOpening = true;
   try {
-    await invoke("tool_embedded_warm", {
+    await embeddedToolCall("tool_embedded_warm", {
       id,
       name: tool.name || id,
       session: sessionForTool(id),
@@ -2344,7 +2416,7 @@ async function warmEmbeddedTool(id) {
       // viewport gets that count right the first time.
       width: Math.max(480, window.innerWidth),
       height: Math.max(320, window.innerHeight),
-    });
+    }, EMBEDDED_TOOL_CREATE_MS);
     // It boots awake, and nobody is looking at it. Suspending it here would
     // race its own bridge into existence, so `ready` is where it is put down.
     embeddedToolWarmingIds.add(id);
@@ -2374,7 +2446,7 @@ async function evictEmbeddedTool(id) {
   embeddedToolLastBeat.delete(id);
   if (embeddedToolMountedId === id) embeddedToolMountedId = "";
   if (embeddedToolReadyId === id) embeddedToolReadyId = "";
-  await invoke("tool_embedded_destroy", { id }).catch(() => {});
+  await embeddedToolCall("tool_embedded_destroy", { id }).catch(() => {});
 }
 
 /** Start Projects' data lifecycle on first open, never as general app startup
@@ -2420,7 +2492,7 @@ setInterval(checkEmbeddedToolHealth, 1000);
 async function releaseEmbeddedTool(id) {
   if (embeddedToolFailedIds.has(id)) return evictEmbeddedTool(id);
   setEmbeddedToolAwake(id, false);
-  return invoke("tool_embedded_hide", { id });
+  return embeddedToolCall("tool_embedded_hide", { id });
 }
 
 /** Evict from the least recently used end until the budget is met. */
@@ -2546,7 +2618,11 @@ function syncEmbeddedTool() {
   requestAnimationFrame(async () => {
     const rect = host.getBoundingClientRect();
     if (state.activeView !== "isolated-tool" || state.isolatedToolId !== id) return;
-    if (embeddedToolOpening) return;
+    // Someone took the lock between the click and this frame (a warm, or a
+    // previous open still finishing). Returning bare used to drop this switch
+    // on the floor; asking for a resync makes the lock's holder run it when
+    // it lets go.
+    if (embeddedToolOpening) { embeddedToolResyncPending = true; return; }
     embeddedToolOpening = true;
     try {
       // WebView2 creation and destruction both touch the native window tree.
@@ -2559,7 +2635,7 @@ function syncEmbeddedTool() {
         await releaseEmbeddedTool(mountedId);
       }
       const resident = embeddedToolResident.includes(id);
-      await invoke("tool_embedded_show", {
+      await embeddedToolCall("tool_embedded_show", {
         id,
         // Carried into the page's URL so its own first paint can name it.
         name: tool?.name || id,
@@ -2570,7 +2646,7 @@ function syncEmbeddedTool() {
         y: rect.top,
         width: rect.width,
         height: rect.height,
-      });
+      }, EMBEDDED_TOOL_CREATE_MS);
       // A webview that was just built boots awake. Record that before anything
       // tries to put it to sleep, or the first suspend is swallowed as a no-op
       // and the tool polls on in the background.
@@ -2578,7 +2654,7 @@ function syncEmbeddedTool() {
       // Navigation may have happened while Rust was creating WebView2.
       if (state.activeView !== "isolated-tool" || state.isolatedToolId !== id) {
         setEmbeddedToolAwake(id, false);
-        await invoke("tool_embedded_hide", { id }).catch(() => {});
+        await embeddedToolCall("tool_embedded_hide", { id }).catch(() => {});
       } else {
         embeddedToolMountedId = id;
       }
@@ -2597,6 +2673,7 @@ function syncEmbeddedTool() {
       // overview used to throw the reason away along with the view.
       const label = tool?.name || id;
       console.error(`Could not show the isolated ${label}`, error);
+      window.wintErrorLog?.report?.(`open ${id}`, error);
       embeddedToolFailedIds.add(id);
       endWork(EMBEDDED_TOOL_WORK);
       failEmbeddedToolLoading(tool, `${label} could not open. ${String(error)}`);
@@ -2649,6 +2726,9 @@ window.addEventListener("wint:open-github-project", (event) => {
 
 function syncMainView() {
   if (!el["ports-host"]) return;
+  // Leaving or entering Projects moves the shell's error between its banner
+  // and the status bar.
+  markDirty("activity");
   const ports = state.activeView === "ports";
   const overview = state.activeView === "overview";
   const projects = state.activeView === "projects";
@@ -4498,6 +4578,8 @@ function saveAppIcons() {
  *  from the top instead of arriving all at once at the end. */
 async function fetchAppIcons() {
   if (appIconsPending) return;
+  appIconsPending = true;
+  try { await loadCachedAppIcons(); } finally { appIconsPending = false; }
   const missing = appIndexApps
     .map((app) => app.target)
     .filter((target) => !appIcons.has(target));
@@ -4525,15 +4607,53 @@ async function fetchAppIcons() {
   }
 }
 
+/** The cached icons, read once and off the critical path. Anything that is
+ *  about to ask the shell for missing icons, or prune ones that went away,
+ *  awaits this first - otherwise it would see an empty cache and fetch every
+ *  icon again. */
+let appIconsLoading = null;
+let appIconsGeneration = 0;
+function loadCachedAppIcons() {
+  if (appIconsLoading) return appIconsLoading;
+  const generation = appIconsGeneration;
+  appIconsLoading = new Promise((resolve) => {
+    const run = () => {
+      // The setting was turned off (and maybe on again) while this waited:
+      // the cache it was going to read is gone, and so is this load.
+      if (generation !== appIconsGeneration) return resolve();
+      try {
+        const icons = JSON.parse(localStorage.getItem(APP_ICONS_KEY) || "{}");
+        for (const [target, url] of Object.entries(icons)) {
+          // An icon fetched while this waited is newer than the cached one.
+          if (typeof url === "string" && !appIcons.has(target)) appIcons.set(target, url);
+        }
+      } catch {
+        /* storage disabled, or a cache this build no longer understands */
+      }
+      if (appIndexApps.length) {
+        buildAppCommands(appIndexApps);
+        republishSearch();
+      }
+      resolve();
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 3000 });
+    else setTimeout(run, 200);
+  });
+  return appIconsLoading;
+}
+
 /** The list as it was left last time, so search is useful before the refresh
  *  has finished - or at all, if the shell is slow today. */
 function loadAppIndexCache() {
+  // The icons are not read here. They are every installed application's
+  // picture as a data URL - often megabytes of JSON - and this runs on the
+  // way to the first paint, so parsing them was time the window spent blank
+  // at every start. The names are what search needs; the pictures follow
+  // when the thread is idle, and rows drawn before then show the generic
+  // glyph, exactly as they do for an app whose icon has not been read yet.
+  loadCachedAppIcons();
   try {
     const cached = JSON.parse(localStorage.getItem(APPS_CACHE_KEY) || "null");
-    const icons = JSON.parse(localStorage.getItem(APP_ICONS_KEY) || "{}");
-    for (const [target, url] of Object.entries(icons)) {
-      if (typeof url === "string") appIcons.set(target, url);
-    }
     if (!cached || !Array.isArray(cached.apps)) return;
     buildAppCommands(cached.apps.filter((app) => app && app.name && app.target));
     appIndexAt = Number(cached.at) || 0;
@@ -4561,6 +4681,7 @@ async function refreshAppIndex({ force = false } = {}) {
     // The palette may be open on the old list; hand it the new one.
     republishSearch();
     // An uninstalled app must not keep its picture in storage for ever.
+    await loadCachedAppIcons();
     const live = new Set(apps.map((app) => app.target));
     for (const target of appIcons.keys()) if (!live.has(target)) appIcons.delete(target);
     void fetchAppIcons();
@@ -4596,6 +4717,8 @@ function applySearchApps() {
     appIndexApps = [];
     appIndexAt = 0;
     appIcons.clear();
+    appIconsLoading = null;
+    appIconsGeneration += 1;
     try {
       localStorage.removeItem(APPS_CACHE_KEY);
       localStorage.removeItem(APP_ICONS_KEY);
@@ -6252,8 +6375,13 @@ function markDirty(...regions) {
  *  under the pointer without anything moving. */
 function touchCard(project) {
   if (dirty.has("grid")) return;
-  // Table values are sort keys, so a streamed update may move the row.
-  if (state.viewMode === "table") return markDirty("grid");
+  // Table values are sort keys, so a settled update may move the row and the
+  // table is rebuilt and re-sorted. During a scan it is not: every streamed
+  // project and every process sweep used to rebuild and re-sort the whole
+  // table, once a frame for the length of the scan, under the pointer. The
+  // row is patched where it stands instead - as cards already are - and
+  // scan:done marks the grid, which is the one sort the list needs.
+  if (state.viewMode === "table" && !state.scanning) return markDirty("grid");
   // A project that no longer passes an active filter has to leave the list,
   // which only a rebuild can do.
   if (!matchesFilters(project)) markDirty("grid");
@@ -6279,8 +6407,71 @@ function drawSafely(region, draw) {
     draw();
   } catch (error) {
     window.wintErrorLog?.report(`render ${region}`, error);
+    regionFailed(region, error);
   }
 }
+
+/** Where a region that could not be drawn says so, for the regions whose
+ *  renderer writes its host wholesale - those are the only ones a note can
+ *  stand in for without confusing the next draw. The rest (the toolbar, the
+ *  filters, Home, the ports list) patch elements they mounted once, and a
+ *  note written over those would leave the next draw nothing to patch; they
+ *  get the fault dialog alone, and are tried again on their next markDirty. */
+const REGION_NOTE_HOSTS = {
+  grid: () => el.grid,
+  detail: () => el["detail-host"],
+  settings: () => el["settings-host"],
+  banner: () => el["banner-host"],
+};
+const REGION_NAMES = {
+  grid: "The project list", detail: "This project's details", settings: "Settings",
+  banner: "The message bar", card: "A project card", toolbar: "The toolbar", filters: "The filters",
+  summary: "The summary", activity: "The status bar", home: "Home", pins: "The pinned tools",
+  ports: "Ports",
+};
+
+/** A region that throws used to be logged and left as it was: stale, or blank
+ *  if it had never drawn, with nothing on screen to say so and no way to ask
+ *  again short of reloading the window. Now the region says it could not be
+ *  drawn and offers Retry, and the fault dialog says it once per session -
+ *  Report there is how it reaches us. Retry clears the note and marks the
+ *  region again; if it draws, the note is simply overwritten by the region. */
+function regionFailed(region, error) {
+  const name = REGION_NAMES[region] || `The ${region} section`;
+  const host = REGION_NOTE_HOSTS[region]?.();
+  if (host) {
+    // A note is only drawn into a region that is on screen. One that is not
+    // (Settings while the user is on Home) is drawn again when it is opened.
+    delete host.dataset.path;
+    if (region === "grid") cardIndex = new Map();
+    host.innerHTML = `<div class="region-fault" role="alert">${icon("error")}<span><strong>${esc(name)} could not be drawn.</strong>
+      <small>${esc(error?.message || String(error))}</small></span>
+      <button type="button" class="btn small" data-region-retry="${esc(region)}">${icon("refresh")}Retry</button></div>`;
+  }
+  window.wintErrorLog?.fault?.(
+    `${name} could not be drawn`,
+    `${name} failed to draw and may be blank or out of date. Retry draws it again; if it keeps failing, Reload this window starts the window fresh.`,
+    error,
+  );
+}
+
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element) || !event.target.closest("[data-dismiss-error]")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  state.error = "";
+  markDirty("banner", "activity");
+}, true);
+
+document.addEventListener("click", (event) => {
+  const retry = event.target instanceof Element ? event.target.closest("[data-region-retry]") : null;
+  if (!retry) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const region = retry.dataset.regionRetry;
+  retry.disabled = true;
+  markDirty(region === "card" ? "grid" : region);
+}, true);
 
 function flushRender() {
   const regions = new Set(dirty);
@@ -6294,7 +6485,12 @@ function flushRender() {
   if (regions.has("toolbar")) drawSafely("toolbar", renderToolbar);
   if (regions.has("activity")) drawSafely("activity", renderActivity);
   if (regions.has("filters")) drawSafely("filters", renderFilters);
-  if (regions.has("banner")) drawSafely("banner", renderBanner);
+  if (regions.has("banner")) {
+    drawSafely("banner", renderBanner);
+    // The status bar carries the same error whenever the banner is out of
+    // sight, so it is stale exactly when the banner is.
+    if (!regions.has("activity")) drawSafely("activity", renderActivity);
+  }
   if (regions.has("summary")) {
     drawSafely("summary", renderSummary);
     // The idle line says the same things the summary does, so it is stale
@@ -6641,17 +6837,34 @@ function renderToolbar() {
 }
 
 /** The status bar's left half: one line per thing the app is doing right now. */
+/** The shell's last error, as the status bar shows it.
+ *
+ *  `state.error` is drawn by renderBanner into a bar at the top of Projects,
+ *  and that is the right place for it while Projects is on screen. But the
+ *  same field carries failures from everywhere else - Open in VS Code from
+ *  Home, a pull from a pin, a workspace that would not open - and anywhere
+ *  but Projects the banner is inside a hidden view: the click failed and
+ *  nothing said so. Off Projects the status bar says it instead, at the
+ *  front of the line, with a dismiss, until it is dismissed or replaced. */
+function shellErrorView() {
+  if (!state.error || state.activeView === "projects") return "";
+  return `<span class="act act-error" title="${esc(state.error)}">${icon("error")}<span class="act-label">${esc(
+    state.error)}</span><button type="button" class="act-dismiss" data-dismiss-error title="Dismiss" aria-label="Dismiss this error">${
+    icon("close")}</button></span>`;
+}
+
 function renderActivity() {
   const items = [...work.values()];
   el.loadbar.hidden = !items.length;
   renderProgress();
+  const shellError = shellErrorView();
   if (!items.length) {
     const detail = idleDetail();
-    el.activity.innerHTML = `<span class="act idle"><i class="act-dot"></i><span
+    el.activity.innerHTML = `${shellError}<span class="act idle"><i class="act-dot"></i><span
       class="act-label">Idle</span>${detail ? `<span class="act-detail">${esc(detail)}</span>` : ""}</span>`;
     return;
   }
-  el.activity.innerHTML = items
+  el.activity.innerHTML = shellError + items
     .map(
       (w) =>
         `<span class="act"><i class="act-spin"></i><span class="act-label">${esc(
@@ -7483,6 +7696,9 @@ async function handleModelAction(target) {
       confirmLabel: "Remove", tone: "danger", icon: "delete",
     }) ?? Promise.resolve(true));
     if (!allowed) return;
+    // Deleting a multi-gigabyte model file is not instant; the button says so
+    // from the moment the confirm closes instead of looking dead until it is.
+    busy(remove, "Removing…");
     try { await invoke("assistant_model_delete", { model: id }); modelNotes.delete(id); }
     catch (error) { setModelNote(id, "bad", String(error)); }
     return refreshModelSetup();
@@ -7518,6 +7734,7 @@ async function handleModelAction(target) {
   const removeKey = target.closest("[data-key-remove]");
   if (removeKey) {
     const id = removeKey.dataset.keyRemove;
+    busy(removeKey, "Removing…");
     try { await invoke("assistant_cloud_remove", { provider: id }); modelNotes.delete(`key:${id}`); }
     catch (error) { setModelNote(`key:${id}`, "bad", String(error)); }
     window.dispatchEvent(new CustomEvent("wint:ai-models-changed"));

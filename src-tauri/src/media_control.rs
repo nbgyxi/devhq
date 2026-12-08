@@ -450,10 +450,83 @@ fn source_name(id: &str) -> String {
     }
 }
 
-async fn manager() -> Result<SessionManager, String> {
+/// How long one conversation with Windows' media sessions may take before the
+/// caller gives up on it. Every answer here comes from another process - the
+/// browser or player that owns the session - so a player that has hung (a
+/// frozen tab, a debugger stopped on a breakpoint, an app mid-crash) leaves
+/// the call waiting for as long as that player stays hung, which can be for
+/// ever. The sidebar polls every two seconds, so this is a whole poll: long
+/// enough for a merely slow player to answer, short enough that a click on
+/// play or next reports back before the user clicks again.
+const MEDIA_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How many media conversations may be outstanding at once. A conversation
+/// that runs past `MEDIA_WAIT` cannot be cancelled - WinRT gives no way to
+/// abandon a cross-process call - so its thread stays parked until the player
+/// answers. Without a cap, a player that is hung for an hour would collect a
+/// parked thread from every two-second poll; with one, once a few are parked
+/// the next poll answers straight away that the media service is not
+/// answering, and costs nothing until one of them comes back.
+const MEDIA_MAX_IN_FLIGHT: usize = 3;
+
+static MEDIA_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+const MEDIA_NOT_ANSWERING: &str = "The media app is not answering.";
+
+/// Run one conversation with the media sessions on a thread of its own and
+/// wait for it at most `MEDIA_WAIT`.
+///
+/// The work used to run inline in the async commands, awaiting WinRT's
+/// futures on a tokio worker: a hung player then wedged that worker and left
+/// the front end's promise pending for good, and the sidebar - which skips a
+/// poll while the last one is still out - stopped updating at all. Now the
+/// work runs on a plain thread and the wait for it on a blocking-pool thread,
+/// so no async worker ever waits on another process, and the promise always
+/// settles: with the answer, or with `MEDIA_NOT_ANSWERING` once the wait is
+/// up. The plain thread is the one that may be left behind; see
+/// `MEDIA_MAX_IN_FLIGHT` for why that stays bounded.
+async fn media_call<T, F>(work: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+    /// Gives the slot back however the conversation ends - answered, failed
+    /// or panicked - so a panic in WinRT glue cannot leak a slot for good.
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            MEDIA_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    if MEDIA_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) >= MEDIA_MAX_IN_FLIGHT {
+        MEDIA_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        return Err(MEDIA_NOT_ANSWERING.into());
+    }
+    let slot = Slot;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("wint-media".into())
+        .spawn(move || {
+            let _slot = slot;
+            let _apartment = crate::com::Apartment::multi_threaded();
+            let _ = sender.send(work());
+        });
+    if spawned.is_err() {
+        // The closure - and the slot inside it - was dropped with the error.
+        return Err("Could not reach the media service.".into());
+    }
+    crate::off_thread(move || receiver.recv_timeout(MEDIA_WAIT))
+        .await
+        .and_then(|answer| answer.ok())
+        .unwrap_or_else(|| Err(MEDIA_NOT_ANSWERING.into()))
+}
+
+/// The session manager. Blocking: call it only from inside `media_call`.
+fn manager() -> Result<SessionManager, String> {
     SessionManager::RequestAsync()
         .map_err(|error| error.to_string())?
-        .await
+        .join()
         .map_err(|error| error.to_string())
 }
 
@@ -480,33 +553,68 @@ fn active_session(manager: &SessionManager) -> Option<Session> {
     manager.GetCurrentSession().ok()
 }
 
+/// What the media session itself reports, read in one `media_call`.
+struct SessionReport {
+    source_id: String,
+    title: String,
+    artist: String,
+    playing: bool,
+    can_previous: bool,
+    can_next: bool,
+}
+
 #[tauri::command]
 pub async fn media_state(app: AppHandle) -> Result<MediaState, String> {
-    let manager = manager().await?;
-    let Some(session) = active_session(&manager) else {
+    // A player that does not answer is reported as an error, not as "no
+    // media": the sidebar keeps showing what it last knew rather than
+    // blanking the player for as long as the app is hung.
+    let report = media_call(|| {
+        let manager = manager()?;
+        let Some(session) = active_session(&manager) else {
+            return Ok(None);
+        };
+        let properties = session
+            .TryGetMediaPropertiesAsync()
+            .map_err(|error| error.to_string())?
+            .join()
+            .map_err(|error| error.to_string())?;
+        let playback = session
+            .GetPlaybackInfo()
+            .map_err(|error| error.to_string())?;
+        let controls = playback.Controls().map_err(|error| error.to_string())?;
+        Ok(Some(SessionReport {
+            source_id: session
+                .SourceAppUserModelId()
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            title: properties
+                .Title()
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            artist: properties
+                .Artist()
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+            playing: playback
+                .PlaybackStatus()
+                .map(|status| status == PlaybackStatus::Playing)
+                .unwrap_or(false),
+            can_previous: controls.IsPreviousEnabled().unwrap_or(false),
+            can_next: controls.IsNextEnabled().unwrap_or(false),
+        }))
+    })
+    .await?;
+    let Some(SessionReport {
+        source_id,
+        title,
+        artist,
+        playing,
+        can_previous,
+        can_next,
+    }) = report
+    else {
         return Ok(MediaState::default());
     };
-    let properties = session
-        .TryGetMediaPropertiesAsync()
-        .map_err(|error| error.to_string())?
-        .await
-        .map_err(|error| error.to_string())?;
-    let playback = session
-        .GetPlaybackInfo()
-        .map_err(|error| error.to_string())?;
-    let controls = playback.Controls().map_err(|error| error.to_string())?;
-    let source_id = session
-        .SourceAppUserModelId()
-        .map(|value| value.to_string())
-        .unwrap_or_default();
-    let title = properties
-        .Title()
-        .map(|value| value.to_string())
-        .unwrap_or_default();
-    let artist = properties
-        .Artist()
-        .map(|value| value.to_string())
-        .unwrap_or_default();
     let sidebar = crate::appbar::sidebar_window_handle(&app);
     let source_for_lookup = source_id.clone();
     let (track, performer) = (title.clone(), artist.clone());
@@ -543,12 +651,9 @@ pub async fn media_state(app: AppHandle) -> Result<MediaState, String> {
         source,
         source_id,
         launch_target,
-        playing: playback
-            .PlaybackStatus()
-            .map(|status| status == PlaybackStatus::Playing)
-            .unwrap_or(false),
-        can_previous: controls.IsPreviousEnabled().unwrap_or(false),
-        can_next: controls.IsNextEnabled().unwrap_or(false),
+        playing,
+        can_previous,
+        can_next,
     })
 }
 
@@ -569,32 +674,36 @@ async fn session_identity_for(
     if family.is_empty() {
         return None;
     }
-    let manager = manager().await.ok()?;
-    // The session view itself cannot cross an await, so take the sessions out
-    // of it before asking any of them for their track.
-    let open: Vec<Session> = {
-        let sessions = manager.GetSessions().ok()?;
-        let count = sessions.Size().ok()?;
-        (0..count)
-            .filter_map(|index| sessions.GetAt(index).ok())
-            .collect()
-    };
-    let mut found: Vec<(bool, String, String, String)> = Vec::new();
-    for session in open {
-        let id = session
-            .SourceAppUserModelId()
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        if id.is_empty() {
-            continue;
-        }
-        let playing = session
-            .GetPlaybackInfo()
-            .ok()
-            .and_then(|info| info.PlaybackStatus().ok())
-            .is_some_and(|status| status == PlaybackStatus::Playing);
-        let (title, artist) = match session.TryGetMediaPropertiesAsync() {
-            Ok(operation) => match operation.await {
+    // One `media_call` reads every session: a player that does not answer
+    // within the wait just means the click falls back to the executable,
+    // which still finds a window - only not necessarily the right profile's.
+    let found = media_call(|| {
+        let manager = manager()?;
+        let open: Vec<Session> = {
+            let sessions = manager.GetSessions().map_err(|error| error.to_string())?;
+            let count = sessions.Size().map_err(|error| error.to_string())?;
+            (0..count)
+                .filter_map(|index| sessions.GetAt(index).ok())
+                .collect()
+        };
+        let mut found: Vec<(bool, String, String, String)> = Vec::new();
+        for session in open {
+            let id = session
+                .SourceAppUserModelId()
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let playing = session
+                .GetPlaybackInfo()
+                .ok()
+                .and_then(|info| info.PlaybackStatus().ok())
+                .is_some_and(|status| status == PlaybackStatus::Playing);
+            let (title, artist) = match session
+                .TryGetMediaPropertiesAsync()
+                .and_then(|operation| operation.join())
+            {
                 Ok(properties) => (
                     properties
                         .Title()
@@ -606,11 +715,13 @@ async fn session_identity_for(
                         .unwrap_or_default(),
                 ),
                 Err(_) => (String::new(), String::new()),
-            },
-            Err(_) => (String::new(), String::new()),
-        };
-        found.push((playing, id, title, artist));
-    }
+            };
+            found.push((playing, id, title, artist));
+        }
+        Ok(found)
+    })
+    .await
+    .ok()?;
     if found.is_empty() {
         return None;
     }
@@ -685,16 +796,22 @@ pub async fn media_focus(
 
 #[tauri::command]
 pub async fn media_command(command: String) -> Result<bool, String> {
-    let manager = manager().await?;
-    let session = active_session(&manager).ok_or_else(|| "No active media session.".to_string())?;
-    let operation = match command.as_str() {
-        "previous" => session.TrySkipPreviousAsync(),
-        "toggle" => session.TryTogglePlayPauseAsync(),
-        "next" => session.TrySkipNextAsync(),
-        _ => return Err("Unknown media command.".into()),
+    if !matches!(command.as_str(), "previous" | "toggle" | "next") {
+        return Err("Unknown media command.".into());
     }
-    .map_err(|error| error.to_string())?;
-    operation.await.map_err(|error| error.to_string())
+    media_call(move || {
+        let manager = manager()?;
+        let session =
+            active_session(&manager).ok_or_else(|| "No active media session.".to_string())?;
+        let operation = match command.as_str() {
+            "previous" => session.TrySkipPreviousAsync(),
+            "next" => session.TrySkipNextAsync(),
+            _ => session.TryTogglePlayPauseAsync(),
+        }
+        .map_err(|error| error.to_string())?;
+        operation.join().map_err(|error| error.to_string())
+    })
+    .await
 }
 
 /// An app holding an active audio session on one endpoint.

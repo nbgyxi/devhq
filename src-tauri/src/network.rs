@@ -237,14 +237,69 @@ fn pktmon() -> Command {
     cmd
 }
 
+/// How long one pktmon subcommand may take before it is killed. `status`,
+/// `list`, `filter` and `stop` answer in well under a second on a healthy
+/// machine; a pktmon wedged on the driver - which does happen while another
+/// capture is tearing down - would otherwise hold the command, and the promise
+/// the tool awaits, for good.
+const PKTMON_WAIT: Duration = Duration::from_secs(10);
+
+/// The whole budget for taking a capture down as the app exits. Exit runs on a
+/// thread with a deadline of its own, and this is what keeps the capture's
+/// share of it from being the part that never ends.
+const SHUTDOWN_WAIT: Duration = Duration::from_millis(1500);
+
+/// Waits for `child` until `until`, then kills it. `None` when it had to be
+/// killed, or would not even report its end after the kill - in which case it
+/// is left to Windows rather than waited on any longer. `wait()` alone had no
+/// such way out: a pktmon that never exits kept its caller for ever.
+fn wait_until(child: &mut Child, until: Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    // TerminateProcess is asynchronous: give the handle a moment to signal so
+    // the process is reaped, but only a moment.
+    let reaped = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < reaped {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
 /// Runs a pktmon subcommand to completion and hands back everything it said.
 /// pktmon reports refusals on stdout with a zero exit code, so the text is
 /// what matters here, not the status.
 fn pktmon_say(args: &[&str]) -> Result<String, String> {
-    let out = pktmon()
-        .args(args)
-        .output()
+    pktmon_say_until(args, Instant::now() + PKTMON_WAIT)
+}
+
+/// `pktmon_say`, killed if it has not finished by `until` - through
+/// `term::output_within`, which also drains both pipes so a pktmon that fills
+/// one is not left waiting on a reader that never comes.
+fn pktmon_say_until(args: &[&str], until: Instant) -> Result<String, String> {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(format!("No time was left to run pktmon {}.", args.join(" ")));
+    }
+    let mut command = pktmon();
+    command.args(args);
+    let ran = crate::term::output_within(command, left)
         .map_err(|e| format!("Could not run pktmon: {e}"))?;
+    if ran.timed_out {
+        return Err(format!(
+            "pktmon {} did not finish in time and was stopped.",
+            args.join(" ")
+        ));
+    }
+    let out = ran.output;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     if text.contains("Access is denied") {
@@ -888,17 +943,26 @@ fn emit_rate(app: &AppHandle) {
 /// Stops the capture and takes the filters back out. Leaving filters installed
 /// would quietly change what any other pktmon session on this machine sees.
 pub fn stop() -> Result<String, String> {
+    stop_until(Instant::now() + PKTMON_WAIT)
+}
+
+/// `stop`, finished or abandoned by `until` - each step gets what is left of
+/// the budget, so a step that hangs costs the ones after it their turn rather
+/// than holding the caller.
+fn stop_until(until: Instant) -> Result<String, String> {
     RUNNING.store(false, Ordering::SeqCst);
     TOKEN.fetch_add(1, Ordering::SeqCst);
-    {
-        let mut session = session().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut child) = session.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    // Taken out under the lock and reaped outside it: the reader thread and
+    // every rate poll take the same lock, and none of them should wait on a
+    // process to die.
+    let child = session().lock().unwrap_or_else(|e| e.into_inner()).child.take();
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let reaped = Instant::now() + Duration::from_millis(500);
+        let _ = wait_until(&mut child, reaped.min(until));
     }
-    let _ = pktmon_say(&["stop"]);
-    clear_filters();
+    let _ = pktmon_say_until(&["stop"], until);
+    let _ = pktmon_say_until(&["filter", "remove"], until);
     let kept = session().lock().unwrap_or_else(|e| e.into_inner()).ring.len();
     Ok(format!("{kept} frames held"))
 }
@@ -1082,9 +1146,14 @@ fn decode_hex(text: &str) -> Vec<u8> {
 
 /// Called when the window goes away. A pktmon session outliving the app would
 /// keep filtering this machine's traffic with nothing left to show for it.
+///
+/// Bounded by `SHUTDOWN_WAIT` as a whole: the capture process, `pktmon stop`
+/// and the filter removal each get what is left of it and are killed when it
+/// runs out, so a wedged pktmon costs the exit a second and a half, not the
+/// rest of time.
 pub fn shutdown() {
     if is_capturing() {
-        let _ = stop();
+        let _ = stop_until(Instant::now() + SHUTDOWN_WAIT);
     }
 }
 

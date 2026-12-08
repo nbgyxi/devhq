@@ -36,34 +36,33 @@ fn remember_clipboard_return_window(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Bring Search (or the clipboard picker) to the front from a global shortcut.
+///
+/// This runs inside the hotkey callback, on the thread that draws every WinT
+/// window, so nothing in it may wait on another process. It used to attach
+/// this thread's input queue to the foreground app's to get round the
+/// foreground lock — and the foreground app is whatever the user was in when
+/// they pressed the shortcut, busy or hung as often as not. Attached, its
+/// stall was this thread's stall: the window and every tool froze until that
+/// app answered (`bring_forward` in `appbar.rs` and `foreground_chooser_window`
+/// below had already learned this the same way).
+///
+/// The attach is not needed. Windows gives the foreground right to the
+/// process that receives a registered hotkey, for the length of the callback,
+/// so a plain `SetForegroundWindow` is allowed here; `SwitchToThisWindow`
+/// still follows it for the case where it is refused anyway. Our window belongs to this
+/// thread, so `SetActiveWindow` and `SetFocus` need no borrowed queue either.
 #[cfg(windows)]
 fn foreground_search_window(window: &tauri::WebviewWindow) -> Result<(), String> {
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
-        SetWindowPos, ShowWindow, ShowWindowAsync, SwitchToThisWindow, HWND_TOPMOST, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
+        BringWindowToTop, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
+        SwitchToThisWindow, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
     };
 
     window.show().map_err(|e| e.to_string())?;
     let hwnd = window.hwnd().map_err(|e| e.to_string())?;
     unsafe {
-        let current_thread = GetCurrentThreadId();
-        let foreground = GetForegroundWindow();
-        let foreground_thread = if foreground.0.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(foreground, None)
-        };
-        let target_thread = GetWindowThreadProcessId(hwnd, None);
-        let attached_foreground = foreground_thread != 0
-            && foreground_thread != current_thread
-            && AttachThreadInput(current_thread, foreground_thread, true).as_bool();
-        let attached_target = target_thread != 0
-            && target_thread != current_thread
-            && AttachThreadInput(current_thread, target_thread, true).as_bool();
-
         let _ = ShowWindow(hwnd, SW_RESTORE);
         let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         let _ = SetWindowPos(
@@ -81,15 +80,10 @@ fn foreground_search_window(window: &tauri::WebviewWindow) -> Result<(), String>
         // hotkey to a background process. This is the native shell-switch path
         // used only for the explicitly configured global Search shortcut.
         SwitchToThisWindow(hwnd, true);
+        // These only act on a window of the calling thread's own queue, which
+        // ours is; from any other thread they fail quietly rather than wait.
         let _ = SetActiveWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
-
-        if attached_target {
-            let _ = AttachThreadInput(current_thread, target_thread, false);
-        }
-        if attached_foreground {
-            let _ = AttachThreadInput(current_thread, foreground_thread, false);
-        }
     }
     Ok(())
 }
@@ -420,9 +414,10 @@ pub(crate) fn browser_ask_open(app: &AppHandle, url: &str) -> Result<(), String>
 
 /// Bring the chooser forward without borrowing anybody's input queue.
 ///
-/// `foreground_search_window` attaches to the foreground thread to get round
-/// the foreground lock. For the chooser that thread belongs to the app the
-/// link was clicked in, and that app is often busy right then, waiting
+/// `foreground_search_window` used to attach to the foreground thread to get
+/// round the foreground lock; it no longer does, for the reason this learned
+/// first. For the chooser that thread belongs to the app the link was clicked
+/// in, and that app is often busy right then, waiting
 /// for the launch it just made to return. Attaching to a thread that is not
 /// pumping ties WinT's window thread to it, and the chooser (all of WinT, in
 /// fact) stopped answering until that app came back. Attaching is not needed
@@ -1097,7 +1092,7 @@ fn create_embedded_webview(
     };
     embedded_sessions()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .insert(id.to_string(), session.to_string());
     match window.add_child(make_builder(), position, size) {
         Ok(_) => Ok(()),
@@ -1208,7 +1203,7 @@ pub async fn tool_embedded_show(
     // is a tool that never answers. It is replaced rather than shown.
     let stale = embedded_sessions()
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .get(&id)
         .is_some_and(|known| *known != session);
     if stale {

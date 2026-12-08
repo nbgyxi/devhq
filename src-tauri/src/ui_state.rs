@@ -49,7 +49,8 @@ fn sanitize(key: &str) -> Result<String, String> {
 
 /// Reads one value, on the calling thread. For the window-building path, which
 /// is already off the main thread and needs the answer before it can place the
-/// window. A missing or unreadable file reads as nothing: state that cannot be
+/// window, and for other callers already on a worker thread - never for the
+/// main thread, which a slow disk would freeze. A missing or unreadable file reads as nothing: state that cannot be
 /// read is state the caller falls back to its default for.
 pub fn read(app: &AppHandle, key: &str) -> Option<Value> {
     let path = path_for(app, key).ok()?;
@@ -58,10 +59,21 @@ pub fn read(app: &AppHandle, key: &str) -> Option<Value> {
 }
 
 /// Writes one value, on the calling thread. See the module note on why this
-/// goes all the way to the platter.
+/// goes all the way to the platter - and because it does, an fsync can take a
+/// noticeable while on a busy or spun-down disk: never call this from the
+/// main thread or inline in an async command; go through `off_thread` /
+/// `spawn_blocking`.
 pub fn write(app: &AppHandle, key: &str, value: &Value) -> Result<(), String> {
     let path = path_for(app, key)?;
-    let temporary = path.with_extension("json.tmp");
+    // Each write gets a temporary file of its own. Writes now always run on
+    // worker threads, so two saves of one key - a switch flipped twice in
+    // quick succession, a learned ceiling landing while the user changes the
+    // settings - can be in flight at once; sharing one `.json.tmp` let the
+    // second truncate the first's file while it was being written, and the
+    // rename could then put half a value on disk.
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = path.with_extension(format!("json.{sequence}.tmp"));
     let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
     {
         let mut file = std::fs::File::create(&temporary)
@@ -75,7 +87,10 @@ pub fn write(app: &AppHandle, key: &str, value: &Value) -> Result<(), String> {
     }
     // Rename over the old file, so a WinT killed mid-write leaves the previous
     // value intact rather than half of the new one.
-    std::fs::rename(&temporary, &path).map_err(|e| format!("Could not save that setting: {e}"))?;
+    std::fs::rename(&temporary, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("Could not save that setting: {e}")
+    })?;
     Ok(())
 }
 

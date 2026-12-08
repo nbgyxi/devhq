@@ -26,7 +26,9 @@
 </script>
 <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="popout workspace">
+<!-- The grid gains a fourth row for the status line along the foot. It is set
+     here rather than in styles.css so the line and the room for it ship together. -->
+<body class="popout workspace" style="grid-template-rows:var(--titlebar) minmax(0,1fr) auto auto">
 <div class="titlebar">
   <div class="drag">
     <div class="brand"><img src="wint-icon.png" alt="" />
@@ -68,6 +70,17 @@
   <section class="ws-slot ws-bottom" data-slot="bottom"></section>
 </div>
 
+<!-- What the workspace is doing, and what it last did. Never empty and never
+     hidden: a line that comes and goes cannot be glanced at. workspace.js
+     writes it through say() and busy(). -->
+<div id="ws-status" role="status" aria-live="polite"
+  style="grid-row:4;display:flex;align-items:center;gap:6px;height:22px;min-width:0;padding:0 10px;border-top:1px solid var(--line);background:var(--bg2);color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden">
+  <span class="ms" id="ws-status-icon" aria-hidden="true" style="font-size:14px;flex:0 0 auto">check_circle</span>
+  <span id="ws-status-text" style="min-width:0;overflow:hidden;text-overflow:ellipsis;user-select:text">Opening the workspace</span>
+  <span id="ws-status-more" style="flex:0 0 auto;color:var(--dim2)"></span>
+</div>
+
+<script src="confirm-dialog.js"></script>
 <script src="analytics.js"></script>
 <script src="i18n.js"></script>
 <script>window.wintI18n.init(window.wintI18n.storedLanguage());</script>

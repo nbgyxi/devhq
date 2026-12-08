@@ -209,7 +209,7 @@ pub fn set_recording(on: bool) -> bool {
 /// copied again.
 fn remember(mut clip: Clip) -> Option<Clip> {
     let stored = {
-        let mut store = store().lock().ok()?;
+        let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
         let duplicate = store.clips.iter().position(|row| {
             row.kind == clip.kind
                 && if clip.kind == "images" {
@@ -244,14 +244,13 @@ fn remember(mut clip: Clip) -> Option<Clip> {
 pub fn history() -> Vec<Clip> {
     store()
         .lock()
-        .map(|store| store.clips.clone())
-        .unwrap_or_default()
+        .unwrap_or_else(|e| e.into_inner())
+        .clips
+        .clone()
 }
 
 fn mutate<F: FnOnce(&mut Vec<Clip>)>(change: F) -> Vec<Clip> {
-    let Ok(mut store) = store().lock() else {
-        return Vec::new();
-    };
+    let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
     change(&mut store.clips);
     let path = store.path.clone();
     save(&store.clips, path.as_ref());
@@ -289,9 +288,13 @@ pub fn start(app_handle: AppHandle) {
             .app_data_dir()
             .ok()
             .map(|dir| dir.join("clipboard-history.json"));
-        if let Ok(mut store) = store().lock() {
-            let mut clips = path.as_ref().map(load).unwrap_or_default();
-            trim(&mut clips);
+        // Read before the lock is taken: a history full of images is a long
+        // read, and the commands asking for the history should not queue
+        // behind the disk for it.
+        let mut clips = path.as_ref().map(load).unwrap_or_default();
+        trim(&mut clips);
+        {
+            let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
             store.clips = clips;
             store.path = path;
         }
@@ -594,16 +597,21 @@ mod win {
         let height = read_i32(bytes, 8);
         let bit_count = u16::from_le_bytes([bytes[14], bytes[15]]) as usize;
         let compression = read_i32(bytes, 16) as u32;
-        let colors_used = read_i32(bytes, 32) as usize;
-        let mut offset = 14 + header_size;
+        // Read as unsigned and only ever added to with checked arithmetic:
+        // this runs inside the clipboard window's wndproc, where a panic
+        // aborts the whole process, and the header is whatever another app
+        // put on the clipboard - a negative or absurd palette count must read
+        // as "not an image", never as an overflow.
+        let colors_used = read_i32(bytes, 32) as u32 as usize;
+        let mut offset = 14usize.checked_add(header_size)?;
         if header_size == 40 {
             // BI_BITFIELDS and BI_ALPHABITFIELDS keep their masks after the
             // header; later header versions carry them inside it.
-            offset += match compression {
+            offset = offset.checked_add(match compression {
                 3 => 12,
                 6 => 16,
                 _ => 0,
-            };
+            })?;
         }
         if bit_count <= 8 {
             let colors = if colors_used > 0 {
@@ -611,7 +619,7 @@ mod win {
             } else {
                 1usize << bit_count
             };
-            offset += colors * 4;
+            offset = colors.checked_mul(4).and_then(|size| offset.checked_add(size))?;
         }
         if offset < 14 || offset - 14 >= bytes.len() {
             return None;

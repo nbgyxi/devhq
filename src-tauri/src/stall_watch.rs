@@ -152,37 +152,91 @@ fn read_saved() -> Option<Saved> {
     serde_json::from_str(&std::fs::read_to_string(saved_file()?).ok()?).ok()
 }
 
-fn save(st: &State) {
-    let Some(path) = saved_file() else { return };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+/// The state, whoever last held it: a panic in one sample must not stop the
+/// watch, or its saving, for the rest of the session.
+fn lock() -> std::sync::MutexGuard<'static, State> {
+    state().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What to write, serialised under the state lock and written outside it -
+/// see `write`.
+struct Pending {
+    sequence: u64,
+    text: String,
+}
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Which snapshot is on disk, behind the lock writes are made under, so a
+/// slower write of an older snapshot can never land after a newer one.
+fn written() -> &'static Mutex<u64> {
+    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    &WRITTEN
+}
+
+fn save(st: &State) -> Option<Pending> {
     let saved = Saved {
         watching: st.watching,
         threshold_ms: st.threshold_ms,
         stalls: st.stalls.clone(),
     };
-    if let Ok(text) = serde_json::to_string(&saved) {
-        let _ = std::fs::write(path, text);
+    let text = serde_json::to_string(&saved).ok()?;
+    Some(Pending {
+        sequence: SEQUENCE.fetch_add(1, Ordering::Relaxed),
+        text,
+    })
+}
+
+/// Writes a snapshot `save` took, with the state lock already let go. The
+/// write used to happen under that lock, and the probe thread takes it every
+/// four milliseconds to read the threshold: a disk that took its time over
+/// the write held the probe up, and the watch then recorded its own save as a
+/// system stall. Through a temporary file, so a WinT that goes mid-write
+/// leaves the last list whole.
+fn write(pending: Option<Pending>) {
+    let Some(pending) = pending else { return };
+    let Some(path) = saved_file() else { return };
+    let mut last = written().lock().unwrap_or_else(|e| e.into_inner());
+    if pending.sequence <= *last {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let temporary = path.with_extension("json.tmp");
+    if std::fs::write(&temporary, pending.text).is_ok()
+        && std::fs::rename(&temporary, &path).is_ok()
+    {
+        *last = pending.sequence;
     }
 }
 
 /// Called once at startup: remembers the app for events and resumes a watch
 /// that was left on.
+///
+/// Setup calls this on the main thread before the first frame, and the first
+/// touch of the state reads the saved list from disk, so all of it runs on a
+/// thread of its own; anything asking for the status meanwhile waits for that
+/// read on its own worker thread, never on the window's.
 pub fn resume(app: AppHandle) {
-    let resume = {
-        let Ok(mut st) = state().lock() else { return };
-        st.app = Some(app);
-        st.watching
-    };
-    if resume {
-        start();
-    }
+    std::thread::Builder::new()
+        .name("stall-watch-resume".into())
+        .spawn(move || {
+            let resume = {
+                let mut st = lock();
+                st.app = Some(app);
+                st.watching
+            };
+            if resume {
+                start();
+            }
+        })
+        .ok();
 }
 
 fn start() {
     let generation = {
-        let Ok(mut st) = state().lock() else { return };
+        let mut st = lock();
         st.generation += 1;
         st.watching = true;
         st.started_at = now_ms();
@@ -202,17 +256,14 @@ fn start() {
 }
 
 fn current(generation: u64) -> bool {
-    state()
-        .lock()
-        .map(|st| st.watching && st.generation == generation)
-        .unwrap_or(false)
+    let st = lock();
+    st.watching && st.generation == generation
 }
 
 /* ------------------------------------------------------------------ probe */
 
 fn queue_stall(kind: &str, at: u64, duration_ms: u32) {
-    let Ok(mut st) = state().lock() else { return };
-    st.pending.push(Stall {
+    lock().pending.push(Stall {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         at,
         duration_ms,
@@ -247,7 +298,7 @@ fn probe(generation: u64) {
         if checks % 25 == 0 && !current(generation) {
             return;
         }
-        let threshold = state().lock().map(|s| s.threshold_ms).unwrap_or(100) as u64;
+        let threshold = lock().threshold_ms as u64;
 
         if late < SUSPEND_MS {
             second_worst = second_worst.max(late as u32);
@@ -289,7 +340,8 @@ fn probe(generation: u64) {
 
         if woke.duration_since(second) >= Duration::from_secs(1) {
             second = woke;
-            if let Ok(mut st) = state().lock() {
+            {
+                let mut st = lock();
                 if st.generation != generation {
                     return;
                 }
@@ -317,8 +369,8 @@ fn context(generation: u64) {
         let Some(sample) = sampler.sample() else {
             continue;
         };
-        let finished = {
-            let Ok(mut st) = state().lock() else { return };
+        let (finished, pending) = {
+            let mut st = lock();
             st.window.push_back(sample.clone());
             while st.window.len() > WINDOW_SECONDS {
                 st.window.pop_front();
@@ -334,14 +386,19 @@ fn context(generation: u64) {
                 st.stalls.insert(0, stall.clone());
                 done.push(stall);
             }
-            if !done.is_empty() {
+            let pending = if done.is_empty() {
+                None
+            } else {
                 st.stalls.truncate(KEEP_STALLS);
-                save(&st);
-            }
-            done.into_iter()
+                save(&st)
+            };
+            let finished = done
+                .into_iter()
                 .map(|s| (st.app.clone(), s))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (finished, pending)
         };
+        write(pending);
         for (app, stall) in finished {
             if let Some(app) = app {
                 let _ = app.emit("stall-watch:stall", &stall);
@@ -755,9 +812,7 @@ fn cursor_pos() -> Option<(i32, i32)> {
 /* --------------------------------------------------------------- commands */
 
 fn snapshot() -> StallStatus {
-    let Ok(st) = state().lock() else {
-        return StallStatus::default();
-    };
+    let st = lock();
     StallStatus {
         watching: st.watching,
         started_at: st.started_at,
@@ -780,24 +835,21 @@ pub async fn stall_watch_status() -> StallStatus {
 #[tauri::command]
 pub async fn stall_watch_set(watching: bool, threshold_ms: u32) -> StallStatus {
     tauri::async_runtime::spawn_blocking(move || {
-        let begin = {
-            let Ok(mut st) = state().lock() else {
-                return StallStatus::default();
-            };
+        let (begin, pending) = {
+            let mut st = lock();
             st.threshold_ms = threshold_ms.clamp(30, 2000);
             let begin = watching && !st.watching;
             if !watching && st.watching {
                 st.watching = false;
                 st.generation += 1;
             }
-            save(&st);
-            begin
+            (begin, save(&st))
         };
+        write(pending);
         if begin {
             start();
-            if let Ok(st) = state().lock() {
-                save(&st);
-            }
+            let pending = save(&lock());
+            write(pending);
         }
         snapshot()
     })
@@ -809,7 +861,7 @@ pub async fn stall_watch_set(watching: bool, threshold_ms: u32) -> StallStatus {
 #[tauri::command]
 pub async fn stall_watch_mark() -> Result<StallStatus, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        if !state().lock().map(|s| s.watching).unwrap_or(false) {
+        if !lock().watching {
             return Err(
                 "Start watching first - there is nothing recorded to look back at.".to_string(),
             );
@@ -824,10 +876,12 @@ pub async fn stall_watch_mark() -> Result<StallStatus, String> {
 #[tauri::command]
 pub async fn stall_watch_clear() -> StallStatus {
     tauri::async_runtime::spawn_blocking(|| {
-        if let Ok(mut st) = state().lock() {
+        let pending = {
+            let mut st = lock();
             st.stalls.clear();
-            save(&st);
-        }
+            save(&st)
+        };
+        write(pending);
         snapshot()
     })
     .await
@@ -870,7 +924,15 @@ fn nearby_events(at: u64) -> Result<Vec<NearbyEvent>, String> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let out = command.output().map_err(|e| e.to_string())?;
+    // Bounded: Get-WinEvent on a machine whose event log service is itself
+    // struggling - which is when anyone looks at stalls - can sit for minutes,
+    // and the row's "nearby events" would spin for as long as it did.
+    let ran =
+        crate::term::output_within(command, Duration::from_secs(20)).map_err(|e| e.to_string())?;
+    if ran.timed_out {
+        return Err("The System log did not answer within 20 seconds.".into());
+    }
+    let out = ran.output;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().into());
     }

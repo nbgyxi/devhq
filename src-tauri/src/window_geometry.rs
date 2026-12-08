@@ -196,12 +196,29 @@ pub fn load(app: &AppHandle, key: &str) -> Geometry {
     // What this process last saw is the truth; the file is only as new as the
     // last time the writer got round to it, and reading it on every move of a
     // window would put the disk on the thread that draws.
-    if let Some(known) = last().lock().ok().and_then(|seen| seen.get(key).copied()) {
+    if let Some(known) = last()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .copied()
+    {
         return known.sane();
     }
-    ui_state::read(app, key)
+    let read = ui_state::read(app, key)
         .and_then(|value| serde_json::from_value::<Geometry>(value).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // What was read becomes what this process has seen, missing file and all,
+    // so this is the only read of the key for the life of the run. Setup reads
+    // the main window's shape once on purpose; without this the first Moved
+    // or Resized the window then reported missed the cache and read the file
+    // again - from `on_window_event`, on the main thread, mid-drag. Only if
+    // nothing newer got there first: a `remember` that raced this read holds
+    // the window's real shape, which the file does not have yet.
+    last()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key.to_owned())
+        .or_insert(read)
         .sane()
 }
 
@@ -481,15 +498,14 @@ pub fn window_of<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::
 /// has been still for [`SETTLE`]; until then a later call simply replaces it,
 /// so a drag across the desktop costs one write and not one per frame.
 pub fn remember(app: &AppHandle, key: &str, geometry: Geometry) {
-    if let Ok(mut seen) = last().lock() {
+    {
+        let mut seen = last().lock().unwrap_or_else(|e| e.into_inner());
         if seen.get(key) == Some(&geometry) {
             return;
         }
         seen.insert(key.to_owned(), geometry);
     }
-    let Ok(mut queue) = pending().lock() else {
-        return;
-    };
+    let mut queue = pending().lock().unwrap_or_else(|e| e.into_inner());
     queue.insert(
         key.to_owned(),
         Pending {
@@ -504,17 +520,69 @@ pub fn remember(app: &AppHandle, key: &str, geometry: Geometry) {
 /// Writes everything still waiting, now, on the calling thread. For the way
 /// out: the settle delay is the one thing standing between the last move of a
 /// window and a process that no longer exists.
+///
+/// Every write is fsynced (see `ui_state`), so this is for a thread that may
+/// wait on the disk - the exit thread, never `on_window_event`. From the main
+/// thread use [`flush_bounded`].
 pub fn flush(app: &AppHandle) {
-    let ready: Vec<(String, Geometry)> = match pending().lock() {
-        Ok(mut queue) => queue.drain().map(|(key, e)| (key, e.geometry)).collect(),
-        Err(_) => return,
-    };
+    write_all(app, drain());
+}
+
+/// [`flush`] on a thread of its own, waited for at most `deadline`. Answers
+/// whether everything was written in time.
+///
+/// For the main thread, where `CloseRequested` and `Destroyed` arrive: the
+/// shapes still matter on the way out, but a disk that takes its time over an
+/// fsync must not keep the window frozen half-closed while it does. Past the
+/// deadline the writes carry on in the background and are kept if the process
+/// lives long enough; the worst case is a window that opens where it was a
+/// moment before it was last moved, not one that cannot be closed.
+pub fn flush_bounded(app: &AppHandle, deadline: Duration) -> bool {
+    let ready = drain();
+    if ready.is_empty() {
+        return true;
+    }
+    let (done, finished) = std::sync::mpsc::channel();
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("window-geometry-flush".into())
+        .spawn(move || {
+            write_all(&app, ready);
+            let _ = done.send(());
+        });
+    spawned.is_ok() && finished.recv_timeout(deadline).is_ok()
+}
+
+/// Takes everything waiting out of the queue, due or not.
+fn drain() -> Vec<(String, Geometry)> {
+    pending()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(key, e)| (key, e.geometry))
+        .collect()
+}
+
+fn write_all(app: &AppHandle, ready: Vec<(String, Geometry)>) {
     for (key, geometry) in ready {
         write(app, &key, geometry);
     }
 }
 
+/// Writes one window's shape. One write at a time, and always the newest
+/// shape this process has seen for the key rather than the one that was
+/// queued: the settle thread and a flush can now be writing at once, and
+/// without both of those the settle thread's older shape could land on disk
+/// after the flush's newer one.
 fn write(app: &AppHandle, key: &str, geometry: Geometry) {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let geometry = last()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .copied()
+        .unwrap_or(geometry);
     if let Ok(value) = serde_json::to_value(geometry) {
         // A window shape that cannot be saved is not worth a message: the
         // window still works, it just opens where it opened last time.
@@ -535,18 +603,16 @@ fn start(app: &AppHandle) {
         .spawn(move || loop {
             std::thread::sleep(SETTLE / 2);
             let now = Instant::now();
-            let ready: Vec<(String, Geometry)> = match pending().lock() {
-                Ok(mut queue) => {
-                    let due: Vec<String> = queue
-                        .iter()
-                        .filter(|(_, e)| e.due <= now)
-                        .map(|(key, _)| key.clone())
-                        .collect();
-                    due.into_iter()
-                        .filter_map(|key| queue.remove(&key).map(|e| (key, e.geometry)))
-                        .collect()
-                }
-                Err(_) => return,
+            let ready: Vec<(String, Geometry)> = {
+                let mut queue = pending().lock().unwrap_or_else(|e| e.into_inner());
+                let due: Vec<String> = queue
+                    .iter()
+                    .filter(|(_, e)| e.due <= now)
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                due.into_iter()
+                    .filter_map(|key| queue.remove(&key).map(|e| (key, e.geometry)))
+                    .collect()
             };
             for (key, geometry) in ready {
                 write(&app, &key, geometry);

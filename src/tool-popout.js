@@ -84,6 +84,20 @@
     boot.querySelector(".tool-loading-body")?.remove();
     if (bootPhase) bootPhase.textContent = message;
     boot.hidden = false;
+    // A dead end needs a way out, and closing the window to open it again
+    // from WinT is a long way round. A reload re-runs this whole file - the
+    // tool's code fetch, its saved state, its mount - which is every step
+    // that can have failed.
+    const retry = document.getElementById("tool-loading-retry");
+    if (retry && retry.hidden) {
+      retry.hidden = false;
+      retry.addEventListener("click", () => {
+        retry.disabled = true;
+        retry.textContent = "Retrying…";
+        location.reload();
+      }, { once: true });
+      retry.focus();
+    }
   };
 
   /** The file each tool lives in. A window loads its own and nothing else.
@@ -326,16 +340,55 @@
     showBoot(meta.name, `Starting ${meta.name}…`);
   }
 
+  /** What the tool says it is doing, drawn along the bottom of this window.
+   *
+   *  This used to be a Map that nothing read: a tool popped out into its own
+   *  window said "Scanning…" or "Could not reach the server" into the void,
+   *  and the window looked idle - or worse, done - while it worked or after it
+   *  failed. The main window draws the same calls in its status bar; this is
+   *  that bar, cut down to the one line a tool window needs, in the same
+   *  styles. Like the main one it is never empty and never hidden: with
+   *  nothing in flight it says what last finished, so it can be glanced at. */
   const workBusy = new Map();
+  const activityHost = document.getElementById("pop-activity");
+  let lastDone = "";
+  let activityQueued = 0;
+  const drawActivity = () => {
+    activityQueued = 0;
+    if (!activityHost) return;
+    const items = [...workBusy.values()];
+    if (!items.length) {
+      activityHost.innerHTML = `<span class="act idle"><i class="act-dot"></i><span class="act-label">Idle</span>${
+        lastDone ? `<span class="act-detail">${esc(lastDone)}</span>` : ""}</span>`;
+      return;
+    }
+    activityHost.innerHTML = items.map((entry) => `<span class="act"><i class="act-spin"></i><span class="act-label">${
+      esc(entry.label)}</span>${entry.detail ? `<span class="act-detail">${esc(entry.detail)}</span>` : ""}</span>`).join("");
+  };
+  const queueActivity = () => {
+    if (!activityQueued) activityQueued = requestAnimationFrame(drawActivity);
+  };
   window.wintWork = {
-    beginWork(key, label) {
-      workBusy.set(key, label);
+    beginWork(key, label, detail = "") {
+      workBusy.set(key, { label: String(label ?? ""), detail: String(detail ?? "") });
+      queueActivity();
     },
-    updateWork() {},
+    updateWork(key, detail, label) {
+      const entry = workBusy.get(key);
+      if (!entry) return;
+      entry.detail = String(detail ?? "");
+      if (label) entry.label = String(label);
+      queueActivity();
+    },
     endWork(key) {
+      const entry = workBusy.get(key);
+      if (!entry) return;
       workBusy.delete(key);
+      lastDone = `Last: ${entry.label}${entry.detail ? ` - ${entry.detail}` : ""}`;
+      queueActivity();
     },
   };
+  drawActivity();
 
   const pinnedIds = () => {
     const list = readPrefs().toolPins;
@@ -370,7 +423,23 @@
         renderQueued = 0;
         const due = [...dirtyRegions];
         dirtyRegions.clear();
-        for (const region of due) renderers[region]();
+        // One region that throws must not take the others with it, nor leave
+        // this frame half drawn with no word of why. Each is drawn on its own;
+        // a failure is logged, shown once in the fault dialog, and the region
+        // is tried again the next time it is marked - a tool that tripped on
+        // one bad row recovers the moment the row goes.
+        for (const region of due) {
+          try {
+            renderers[region]();
+          } catch (error) {
+            window.wintErrorLog?.report?.(`render ${region}`, error);
+            window.wintErrorLog?.fault?.(
+              `${meta.name} could not redraw`,
+              `Part of ${meta.name} failed to draw and may show stale content. It will try again the next time something changes; Reload this window starts it fresh.`,
+              error,
+            );
+          }
+        }
       });
     },
     isToolPinned: (toolId) => pinnedIds().includes(toolId),
@@ -462,6 +531,18 @@
       return;
     }
     mounted = true;
+  } catch (error) {
+    // A tool whose mount throws used to leave "Starting…" spinning forever -
+    // this was a try with a finally and no catch, so the error went to the
+    // console and the screen kept promising. Now the screen says it failed
+    // and why, offers a retry, and the fault is logged and shown.
+    failBoot(`${meta.name} could not start. ${error?.message || String(error)}`);
+    window.wintErrorLog?.fault?.(
+      `${meta.name} could not start`,
+      `${meta.name} failed while opening in its own window. Try again reloads it; docking it back into WinT may also work.`,
+      error,
+    );
+    return;
   } finally {
     // Only a tool that actually drew gets the screen taken away. A failure
     // keeps it, because it is now the thing carrying the explanation.

@@ -279,9 +279,31 @@
   const detailHeader = (kind, repo, title, url) => `<header><span>${esc(kind)}</span><small>${esc(repo||"")}</small><h2>${esc(title||"")}</h2></header>`;
   const kv = (k,v) => `<div><dt>${esc(k)}</dt><dd>${esc(v ?? "—")}</dd></div>`;
 
-  async function mutate(endpointValue, method, body, success) {
-    try { await api(endpointValue, method, body); state.notice=success; await load(); }
+  // A change sent to GitHub - a merge, a review, a cancelled run - says what
+  // it is doing from the click: on the sync line in the header and in the
+  // status bar, where it used to show nothing until GitHub answered. One at a
+  // time, since a second click on Merge while the first is in flight is a
+  // second merge request. The flag is module state, not `state`, because
+  // `state` is persisted and a webview reloaded mid-request must not come back
+  // believing it is still sending.
+  let mutating = false;
+  const syncLine = (text) => { const line = state.host?.querySelector("#gh-sync"); if (line) line.textContent = text; };
+  async function mutate(endpointValue, method, body, success, pending = "Sending to GitHub") {
+    if (mutating) return;
+    mutating = true;
+    const key = "github-mutate";
+    window.wintWork?.beginWork(key, pending);
+    syncLine(`${pending}…`);
+    try { await api(endpointValue, method, body); await load(); state.notice=success; syncLine(success); }
     catch(e) { state.error=String(e); render(); }
+    finally { mutating = false; window.wintWork?.endWork(key); }
+  }
+  // As mutate(), once the person has said yes in WinT's own dialog - never
+  // the browser's `confirm()`, which stops the page until it is answered. If
+  // the dialog is somehow missing, nothing is sent.
+  async function confirmThen(options, ...args) {
+    if (!window.wintConfirm) { window.wintErrorLog?.fault("Could not ask first", "The confirmation dialog did not load, so nothing was sent to GitHub."); return; }
+    if ((await window.wintConfirm(options)) === true) await mutate(...args);
   }
 
   function newIssue() {
@@ -307,13 +329,13 @@
     const git=e.target.closest("[data-gh-git]"); if(git){window.dispatchEvent(new CustomEvent("wint:open-git-repo",{detail:{repo:git.dataset.ghGit}}));return;}
     const d=state.detail, repo=repoName(d?.url);
     const review=e.target.closest("[data-gh-review]"); if(review&&d) mutate(`repos/${repo}/pulls/${d.number}/reviews`,"POST",{event:review.dataset.ghReview,body:"Reviewed from WinT"},"Review submitted");
-    if(e.target.closest("[data-gh-merge]")&&d&&confirm(`Squash and merge #${d.number}?`)) mutate(`repos/${repo}/pulls/${d.number}/merge`,"PUT",{merge_method:"squash"},"Pull request merged");
+    if(e.target.closest("[data-gh-merge]")&&d) return void confirmThen({title:`Squash and merge #${d.number}?`,message:"Every commit in this pull request is squashed into one and merged.",confirmLabel:"Squash and merge",icon:"merge"},`repos/${repo}/pulls/${d.number}/merge`,"PUT",{merge_method:"squash"},"Pull request merged","Merging the pull request");
     if(e.target.closest("[data-gh-rerun]")&&d) mutate(`repos/${state.items[state.selected]._repo}/actions/runs/${d.id}/rerun`,"POST",null,"Workflow rerun requested");
-    if(e.target.closest("[data-gh-cancel-run]")&&d&&confirm(`Cancel workflow run ${d.id}?`)) mutate(`repos/${state.items[state.selected]._repo}/actions/runs/${d.id}/cancel`,"POST",null,"Workflow cancellation requested");
-    if(e.target.closest("[data-gh-protect]")&&d&&confirm(`Require one approving review on ${d.default_branch}?`)) mutate(`repos/${d.full_name}/branches/${encodeURIComponent(d.default_branch)}/protection`,"PUT",{required_status_checks:null,enforce_admins:false,required_pull_request_reviews:{required_approving_review_count:1},restrictions:null},"Branch protection enabled");
+    if(e.target.closest("[data-gh-cancel-run]")&&d) return void confirmThen({title:"Cancel this workflow run?",message:`Workflow run ${d.id} is stopped where it is.`,confirmLabel:"Cancel run",cancelLabel:"Keep running",tone:"danger",icon:"cancel"},`repos/${state.items[state.selected]._repo}/actions/runs/${d.id}/cancel`,"POST",null,"Workflow cancellation requested","Cancelling the workflow run");
+    if(e.target.closest("[data-gh-protect]")&&d) return void confirmThen({title:"Protect this branch?",message:`Require one approving review on ${d.default_branch}?`,confirmLabel:"Protect branch",icon:"shield"},`repos/${d.full_name}/branches/${encodeURIComponent(d.default_branch)}/protection`,"PUT",{required_status_checks:null,enforce_admins:false,required_pull_request_reviews:{required_approving_review_count:1},restrictions:null},"Branch protection enabled","Turning on branch protection");
     const thread=state.items[state.selected];
     if(e.target.closest("[data-gh-thread-done]")&&thread?.id) mutate(`notifications/threads/${thread.id}`,"DELETE",null,"Thread marked done");
-    if(e.target.closest("[data-gh-unsubscribe]")&&thread?.id&&confirm("Unsubscribe from this GitHub thread?")) mutate(`notifications/threads/${thread.id}/subscription`,"DELETE",null,"Unsubscribed from thread");
+    if(e.target.closest("[data-gh-unsubscribe]")&&thread?.id) return void confirmThen({title:"Unsubscribe from this thread?",message:"You will stop getting notifications about it on GitHub.",confirmLabel:"Unsubscribe",icon:"notifications_off"},`notifications/threads/${thread.id}/subscription`,"DELETE",null,"Unsubscribed from thread","Unsubscribing");
   }
 
   function exportState(){const {host,timer,...rest}=state;return rest;}

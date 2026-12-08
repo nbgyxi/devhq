@@ -64,14 +64,10 @@ pub async fn claude_status() -> ClaudeStatus {
                 version: String::new(),
             };
         };
-        let version = command(&path)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| crate::term::version_line(&String::from_utf8_lossy(&out.stdout)))
-            .unwrap_or_default();
+        // Bounded: a shim that stops to ask something, or a CLI that hangs on
+        // start, would otherwise hold this answer - and the panel waiting on
+        // it - for good. One that does not answer in time is not an install.
+        let version = crate::term::version_within(command(&path));
         ClaudeStatus {
             installed: !version.is_empty(),
             path: path.to_string_lossy().into_owned(),
@@ -150,12 +146,22 @@ pub async fn claude_send(
     permission_mode: Option<String>,
     model: Option<String>,
 ) -> Result<(), String> {
-    let Some(path) = claude_path() else {
-        return Err("Claude Code is not installed.".into());
+    // Finding the CLI stats every folder on PATH, and the project can live on a
+    // share: either can take as long as a drive that has gone away takes to
+    // answer. Both are asked on a pool thread, never on one of the handful of
+    // async workers every click in the app is answered by.
+    let path = {
+        let cwd = cwd.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
+            let path = claude_path().ok_or("Claude Code is not installed.")?;
+            if !std::path::Path::new(&cwd).is_dir() {
+                return Err("That folder no longer exists.".into());
+            }
+            Ok(path)
+        })
+        .await
+        .unwrap_or_else(|_| Err("Looking for Claude Code did not finish.".into()))?
     };
-    if !std::path::Path::new(&cwd).is_dir() {
-        return Err("That folder no longer exists.".into());
-    }
     // A question asked in this tab while the last one is still answering
     // replaces it; a question in another tab is untouched.
     let _ = claude_cancel(tab.clone()).await;
@@ -235,10 +241,14 @@ pub async fn claude_send(
             }
         }
 
-        let code = running()
+        // Taken out on a line of its own so the map is let go before the wait:
+        // held through it, a child that closed its stdout but lingers would
+        // keep every tab's cancel - and so every tab's next question - waiting.
+        let finished = running()
             .lock()
-            .unwrap()
-            .remove(&tab)
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+        let code = finished
             .and_then(|mut child| child.wait().ok())
             .and_then(|status| status.code())
             .unwrap_or(-1);
@@ -318,7 +328,14 @@ fn is_session_id(value: &str) -> bool {
 #[tauri::command]
 pub async fn claude_cancel(tab: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(mut child) = running().lock().unwrap_or_else(|e| e.into_inner()).remove(&tab) {
+        // Out of the map on a line of its own, so the lock is let go before the
+        // kill and the wait - as a temporary in the `if let` it was held through
+        // both, and every other tab's turn waited on this one ending.
+        let taken = running()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+        if let Some(mut child) = taken {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -343,9 +360,12 @@ struct InstallProgress {
 /// first time the CLI runs.
 #[tauri::command]
 pub async fn claude_install(app: AppHandle, window: String) -> Result<(), String> {
-    let npm = crate::term::find_program_on_path(&["npm.cmd", "npm.exe", "npm"])
-        .ok_or("Node.js is not installed, so npm cannot run. Install Node.js from nodejs.org.")?;
     tauri::async_runtime::spawn_blocking(move || {
+        // Looked for here, on the pool thread: finding npm stats every folder
+        // on PATH, and one on a drive that has gone away takes seconds.
+        let npm = crate::term::find_program_on_path(&["npm.cmd", "npm.exe", "npm"]).ok_or(
+            "Node.js is not installed, so npm cannot run. Install Node.js from nodejs.org.",
+        )?;
         let mut child = command(&npm)
             .arg("install")
             .arg("-g")

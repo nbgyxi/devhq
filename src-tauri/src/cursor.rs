@@ -90,6 +90,11 @@ fn agent_shim() -> Option<PathBuf> {
         })
 }
 
+/// How long a question put to Cursor's servers through the CLI - `status`,
+/// `create-chat` - may take. They answer in a second or two; this is the
+/// allowance for a slow network, not for one that is gone.
+const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn silent(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -113,14 +118,18 @@ pub struct CursorStatus {
 /// panel offers `agent login` rather than pretending nothing is there.
 /// Whether Cursor Agent is signed in, asked the way the CLI itself answers it.
 /// Shared with the model registry, which reports the same thing in Settings.
+///
+/// Asked with a time limit: `agent status` talks to Cursor's servers, and one
+/// that never answers would otherwise hold the panel - or Settings - waiting
+/// for good. No answer in time reads as signed out, which offers `agent login`,
+/// and that is the way out of whatever was wrong anyway.
 pub fn signed_in(found: &FoundAgent) -> (bool, String) {
     let (mut cmd, _) = found.command();
-    let status = silent(&mut cmd)
-        .args(["status", "--format", "json"])
-        .stdin(Stdio::null())
-        .output()
+    silent(&mut cmd).args(["status", "--format", "json"]);
+    let status = crate::term::output_within(cmd, STATUS_WAIT)
         .ok()
-        .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok());
+        .filter(|run| !run.timed_out)
+        .and_then(|run| serde_json::from_slice::<serde_json::Value>(&run.output.stdout).ok());
     let ok = status
         .as_ref()
         .and_then(|value| value.get("isAuthenticated"))
@@ -148,14 +157,10 @@ pub async fn cursor_status() -> CursorStatus {
             };
         };
         let (mut version_cmd, _) = found.command();
-        let version = silent(&mut version_cmd)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| crate::term::version_line(&String::from_utf8_lossy(&out.stdout)))
-            .unwrap_or_default();
+        silent(&mut version_cmd);
+        // Bounded: a CLI that hangs on start would otherwise hold this answer,
+        // and the panel waiting on it, for good.
+        let version = crate::term::version_within(version_cmd);
         if version.is_empty() {
             return CursorStatus {
                 installed: false,
@@ -165,24 +170,7 @@ pub async fn cursor_status() -> CursorStatus {
                 email: String::new(),
             };
         }
-        let (mut status_cmd, _) = found.command();
-        let status = silent(&mut status_cmd)
-            .args(["status", "--format", "json"])
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok());
-        let signed_in = status
-            .as_ref()
-            .and_then(|value| value.get("isAuthenticated"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        let email = status
-            .as_ref()
-            .and_then(|value| value.pointer("/userInfo/email"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let (signed_in, email) = signed_in(&found);
         CursorStatus {
             installed: true,
             path: found.node.to_string_lossy().into_owned(),
@@ -232,11 +220,23 @@ pub async fn cursor_send(
     session: Option<String>,
     model: Option<String>,
 ) -> Result<(), String> {
-    if find_agent().is_none() {
-        return Err("Cursor Agent is not installed.".into());
-    }
-    if !Path::new(&cwd).is_dir() {
-        return Err("That folder no longer exists.".into());
+    // Finding the agent reads its install folder, and the project can live on
+    // a share: either can take as long as a drive that has gone away takes to
+    // answer. Both are asked on a pool thread, never on one of the handful of
+    // async workers every click in the app is answered by.
+    {
+        let cwd = cwd.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            if find_agent().is_none() {
+                return Err("Cursor Agent is not installed.".into());
+            }
+            if !Path::new(&cwd).is_dir() {
+                return Err("That folder no longer exists.".into());
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or_else(|_| Err("Looking for Cursor Agent did not finish.".into()))?;
     }
     let _ = cursor_cancel(tab.clone()).await;
 
@@ -306,10 +306,14 @@ pub async fn cursor_send(
             }
         }
 
-        let code = running()
+        // Taken out on a line of its own so the map is let go before the wait:
+        // held through it, a child that closed its stdout but lingers would
+        // keep every tab's cancel - and so every tab's next question - waiting.
+        let finished = running()
             .lock()
-            .unwrap()
-            .remove(&tab)
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+        let code = finished
             .and_then(|mut child| child.wait().ok())
             .and_then(|status| status.code())
             .unwrap_or(-1);
@@ -335,16 +339,21 @@ pub async fn cursor_send(
 /// Code's `--session-id` works. Cursor's print mode has no equivalent — it
 /// only resumes ids it created — so an empty chat is opened first and the
 /// id comes back.
+///
+/// Bounded like the status probe: `create-chat` asks Cursor's servers, and a
+/// turn that waits on it must not wait forever.
 pub(crate) fn create_chat(cwd: &str) -> Result<String, String> {
     let (mut cmd, how) = agent_command();
-    let output = silent(&mut cmd)
-        .current_dir(cwd)
-        .arg("create-chat")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+    silent(&mut cmd).current_dir(cwd).arg("create-chat");
+    let run = crate::term::output_within(cmd, STATUS_WAIT)
         .map_err(|e| format!("Could not start a Cursor conversation using {how}: {e}"))?;
+    if run.timed_out {
+        return Err(format!(
+            "Cursor Agent did not open a conversation within {} seconds.",
+            STATUS_WAIT.as_secs()
+        ));
+    }
+    let output = run.output;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
         for key in ["id", "session_id", "chatId", "chat_id"] {
@@ -468,7 +477,14 @@ fn is_session_id(value: &str) -> bool {
 #[tauri::command]
 pub async fn cursor_cancel(tab: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(mut child) = running().lock().unwrap_or_else(|e| e.into_inner()).remove(&tab) {
+        // Out of the map on a line of its own, so the lock is let go before the
+        // kill and the wait - as a temporary in the `if let` it was held through
+        // both, and every other tab's turn waited on this one ending.
+        let taken = running()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+        if let Some(mut child) = taken {
             let _ = child.kill();
             let _ = child.wait();
         }

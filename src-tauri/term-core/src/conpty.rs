@@ -12,15 +12,15 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::Console::{
     ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
 };
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, GetProcessId,
-    InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+    GetProcessId, InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
     CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
     PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     STARTUPINFOW,
@@ -45,10 +45,98 @@ pub struct ConPty {
     closed: bool,
 }
 
-// Same promise as `SendHandle`: a session is only ever driven from one place at
-// a time, guarded by the registry mutex in `term.rs`.
+// Same promise as `SendHandle`: a session keeps its `ConPty` behind a mutex in
+// `session.rs`, so the pseudoconsole itself is only driven from one place at a
+// time. What has to stay reachable while that mutex is held by a thread stuck
+// in the console - the keystroke pipe and the child process - is handed out as
+// its own duplicated handle instead; see [`InputWriter`] and [`Process`].
 unsafe impl Send for ConPty {}
 unsafe impl Sync for ConPty {}
+
+/// A second handle onto an object this process already has open, owned by
+/// whoever asked for it and closed when they drop it. Both kinds below are
+/// built on this, so that a handle used outside the `ConPty` mutex can never
+/// be closed underneath its user and handed out again as something else.
+fn duplicate(handle: HANDLE) -> Result<HANDLE, String> {
+    unsafe {
+        let me = GetCurrentProcess();
+        let mut copy = HANDLE::default();
+        DuplicateHandle(me, handle, me, &mut copy, 0, false, DUPLICATE_SAME_ACCESS)
+            .map_err(|e| format!("DuplicateHandle failed: {e}"))?;
+        Ok(copy)
+    }
+}
+
+/// The keystroke end of a session's input pipe, for the writer thread alone.
+///
+/// A `WriteFile` into that pipe blocks for as long as the console is not
+/// reading - a shell that stopped draining its input, a pump that is wedged -
+/// and it used to block while holding the session's `ConPty` mutex. Everything
+/// else that wanted the mutex then waited on that write: closing the tab, the
+/// list of terminals, and quitting the app, which hung for good. With its own
+/// handle the writer holds no lock while it waits, and tearing the
+/// pseudoconsole down closes the pipe's far end, which fails the stuck write
+/// and lets the writer go.
+pub struct InputWriter(HANDLE);
+unsafe impl Send for InputWriter {}
+unsafe impl Sync for InputWriter {}
+
+impl InputWriter {
+    pub fn write(&self, data: &[u8]) -> Result<(), String> {
+        unsafe {
+            let mut written = 0u32;
+            WriteFile(self.0, Some(data), Some(&mut written), None)
+                .map_err(|e| format!("WriteFile failed: {e}"))
+        }
+    }
+}
+
+impl Drop for InputWriter {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// The child process, apart from the pseudoconsole it is attached to.
+///
+/// Asking whether a shell is still alive, or killing it on the way out, needs
+/// nothing but the process handle - and must not queue up behind a resize or a
+/// teardown that is waiting on the console's pump. This is that handle, owned
+/// by the session and valid for exactly as long as the session is.
+pub struct Process(HANDLE);
+unsafe impl Send for Process {}
+unsafe impl Sync for Process {}
+
+impl Process {
+    /// True once the child has exited.
+    pub fn exited(&self) -> bool {
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let mut code = 0u32;
+            match GetExitCodeProcess(self.0, &mut code) {
+                Ok(()) => code != STILL_ACTIVE,
+                Err(_) => true,
+            }
+        }
+    }
+
+    /// Kills the child. Harmless on one that has already gone.
+    pub fn terminate(&self) {
+        unsafe {
+            let _ = TerminateProcess(self.0, 0);
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s)
@@ -222,6 +310,16 @@ impl ConPty {
     /// The read end of the VT stream, for the reader thread.
     pub fn output(&self) -> SendHandle {
         SendHandle(self.output_read)
+    }
+
+    /// A keystroke handle of the writer's own - see [`InputWriter`].
+    pub fn input_writer(&self) -> Result<InputWriter, String> {
+        duplicate(self.input_write).map(InputWriter)
+    }
+
+    /// A handle on the child that does not need this `ConPty` - see [`Process`].
+    pub fn process(&self) -> Result<Process, String> {
+        duplicate(self.process).map(Process)
     }
 
     pub fn pid(&self) -> u32 {

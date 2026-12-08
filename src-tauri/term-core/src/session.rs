@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::conpty::{self, ConPty};
+use crate::conpty::{self, ConPty, InputWriter, Process, SendHandle};
 use crate::history::{self, HistoryLog};
 use crate::scan::{row_text, scan_local_url, scan_port_conflict};
 use crate::shell;
@@ -45,7 +46,14 @@ struct Session {
     /// Keystrokes and resizes, in the order the window handed them over. The
     /// window thread only posts here; the writer thread does the blocking part.
     jobs: Sender<Job>,
+    /// The pseudoconsole itself, for resizing and tearing down. Keystrokes do
+    /// not go through this lock - the writer has its own handle on the pipe -
+    /// so a write stuck on a console that stopped reading cannot hold up
+    /// anything that wants the lock.
     pty: Mutex<ConPty>,
+    /// The child, reachable without `pty`: whether it is still alive and
+    /// killing it must never wait on a resize or a teardown in progress.
+    process: Process,
     grid: Mutex<Grid>,
     alive: AtomicBool,
     pid: u32,
@@ -66,6 +74,18 @@ struct Session {
     port_taken: Mutex<Option<u16>>,
 }
 
+/// Takes a lock whether or not a thread panicked while holding it.
+///
+/// Every mutex here guards state a panic cannot leave half-written in a way
+/// that matters - a grid, a handle, a map of sessions - and refusing it for
+/// good would turn one panicked reader thread into every terminal command
+/// failing, quitting included, for the rest of the run.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn registry() -> &'static Mutex<HashMap<String, Arc<Session>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Session>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
@@ -77,9 +97,7 @@ fn next_id() -> String {
 }
 
 fn lookup(id: &str) -> Result<Arc<Session>, String> {
-    registry()
-        .lock()
-        .unwrap()
+    lock(registry())
         .get(id)
         .cloned()
         .ok_or_else(|| "That terminal is gone.".to_string())
@@ -319,7 +337,7 @@ fn pack(cells: &[Cell], grid: &Grid) -> Vec<Run> {
 impl Session {
     fn info(&self) -> TermInfo {
         let (title, cwd) = {
-            let grid = self.grid.lock().unwrap();
+            let grid = lock(&self.grid);
             (grid.title.clone(), grid.cwd.clone())
         };
         TermInfo {
@@ -331,7 +349,10 @@ impl Session {
             pid: self.pid,
             // A child that has exited without the reader noticing yet still
             // reads as dead, so a stale tab cannot look live.
-            alive: self.alive.load(Ordering::Relaxed) && !self.pty.lock().unwrap().exited(),
+            // Asked of the process handle, not the pseudoconsole: the `pty`
+            // lock can be held by a resize waiting on the console, and the
+            // terminal list must not wait on that.
+            alive: self.alive.load(Ordering::Relaxed) && !self.process.exited(),
             command: self.command.clone(),
         }
     }
@@ -468,6 +489,12 @@ pub fn open(args: OpenArgs, launch: Launch, sink: Sink) -> Result<TermInfo, Stri
         grid.feed(format!("\u{1b}[33mWinT: {text}\u{1b}[0m\r\n").as_bytes());
     }
 
+    // Taken before the pseudoconsole goes behind its mutex: the writer, the
+    // reader and the session's own liveness checks each get a handle of their
+    // own, so none of them ever has to queue for that lock.
+    let input = pty.input_writer()?;
+    let process = pty.process()?;
+    let output = pty.output();
     let (jobs, inbox) = channel::<Job>();
     let log = history_key
         .as_deref()
@@ -483,6 +510,7 @@ pub fn open(args: OpenArgs, launch: Launch, sink: Sink) -> Result<TermInfo, Stri
         }),
         pid: pty.pid(),
         pty: Mutex::new(pty),
+        process,
         grid: Mutex::new(grid),
         alive: AtomicBool::new(true),
         command,
@@ -491,13 +519,10 @@ pub fn open(args: OpenArgs, launch: Launch, sink: Sink) -> Result<TermInfo, Stri
         served: Mutex::new(None),
         port_taken: Mutex::new(None),
     });
-    registry()
-        .lock()
-        .unwrap()
-        .insert(id.clone(), session.clone());
+    lock(registry()).insert(id.clone(), session.clone());
 
-    spawn_writer(Arc::downgrade(&session), inbox);
-    spawn_reader(sink, session.clone());
+    spawn_writer(Arc::downgrade(&session), inbox, input);
+    spawn_reader(sink, session.clone(), output);
     Ok(session.info())
 }
 
@@ -523,7 +548,12 @@ where
 /// The session is held weakly on purpose. The sender lives in the session, so
 /// the last thing to release the session closes the channel, `recv` fails and
 /// this thread ends - holding it strongly would keep both alive forever.
-fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>) {
+///
+/// Keystrokes go out through `input`, the writer's own handle on the pipe, and
+/// not through the `pty` lock. A write blocks for as long as the console is not
+/// reading; held under that lock it used to stall closing the tab, listing the
+/// terminals and quitting the app along with it.
+fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>, input: InputWriter) {
     std::thread::spawn(move || {
         while let Ok(job) = inbox.recv() {
             let Some(session) = session.upgrade() else {
@@ -531,7 +561,7 @@ fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>) {
             };
             match job {
                 Job::Write(bytes) => {
-                    let _ = session.pty.lock().unwrap().write(&bytes);
+                    let _ = input.write(&bytes);
                 }
                 Job::Resize(cols, rows, ack) => {
                     // Window drags can enqueue several ResizePseudoConsole
@@ -544,7 +574,7 @@ fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>) {
                     while let Ok(next) = inbox.try_recv() {
                         match next {
                             Job::Write(bytes) => {
-                                let _ = session.pty.lock().unwrap().write(&bytes);
+                                let _ = input.write(&bytes);
                             }
                             Job::Resize(cols, rows, ack) => {
                                 latest = (cols, rows);
@@ -553,11 +583,11 @@ fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>) {
                         }
                     }
                     let (cols, rows) = latest;
-                    if let Some(log) = session.log.lock().unwrap().as_mut() {
+                    if let Some(log) = lock(&session.log).as_mut() {
                         log.note_resize(cols, rows);
                     }
-                    session.grid.lock().unwrap().resize(cols, rows);
-                    let _ = session.pty.lock().unwrap().resize(cols as u16, rows as u16);
+                    lock(&session.grid).resize(cols, rows);
+                    let _ = lock(&session.pty).resize(cols as u16, rows as u16);
                     for ack in acks {
                         let _ = ack.send(());
                     }
@@ -567,8 +597,7 @@ fn spawn_writer(session: Weak<Session>, inbox: Receiver<Job>) {
     });
 }
 
-fn spawn_reader(sink: Sink, session: Arc<Session>) {
-    let handle = session.pty.lock().unwrap().output();
+fn spawn_reader(sink: Sink, session: Arc<Session>, handle: SendHandle) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         while let Some(n) = conpty::read_chunk(handle, &mut buf) {
@@ -576,7 +605,7 @@ fn spawn_reader(sink: Sink, session: Arc<Session>) {
             // stream may later be cut here, so the bytes are kept alongside the
             // feed rather than before it.
             let (update, settled, reply, serving, taken) = {
-                let mut grid = session.grid.lock().unwrap();
+                let mut grid = lock(&session.grid);
                 grid.feed(&buf[..n]);
                 let settled = grid.at_ground() && grid.cx == 0 && !grid.alt;
                 let reply = grid.take_reply();
@@ -624,7 +653,7 @@ fn spawn_reader(sink: Sink, session: Arc<Session>) {
             if !reply.is_empty() {
                 let _ = session.jobs.send(Job::Write(reply));
             }
-            if let Some(log) = session.log.lock().unwrap().as_mut() {
+            if let Some(log) = lock(&session.log).as_mut() {
                 log.append(&buf[..n], settled);
             }
             // A dev server announcing itself is the one line of terminal output
@@ -636,7 +665,7 @@ fn spawn_reader(sink: Sink, session: Arc<Session>) {
                 // below, where anything asking what this terminal serves waits
                 // on it. In WinT that is the main thread, and that is the window.
                 let announced = {
-                    let mut served = session.served.lock().unwrap();
+                    let mut served = lock(&session.served);
                     let changed = served.as_deref() != Some(url.as_str());
                     if changed {
                         *served = Some(url.clone());
@@ -656,7 +685,7 @@ fn spawn_reader(sink: Sink, session: Arc<Session>) {
             // time the screen scrolls past it.
             if let Some((port, fallback)) = taken {
                 let announced = {
-                    let mut last = session.port_taken.lock().unwrap();
+                    let mut last = lock(&session.port_taken);
                     let changed = *last != Some(port);
                     if changed {
                         *last = Some(port);
@@ -685,7 +714,7 @@ fn spawn_reader(sink: Sink, session: Arc<Session>) {
 pub fn serving(id: &str) -> Option<String> {
     lookup(id)
         .ok()
-        .and_then(|session| session.served.lock().unwrap().clone())
+        .and_then(|session| lock(&session.served).clone())
 }
 
 /// What one session is and where it stands.
@@ -699,7 +728,7 @@ pub fn attach(id: &str) -> Result<Snapshot, String> {
     // Taken before the grid is locked: `info` reads the title out of the grid
     // itself, and a std mutex is not reentrant.
     let info = session.info();
-    let grid = session.grid.lock().unwrap();
+    let grid = lock(&session.grid);
     let kept = grid
         .scrollback
         .iter()
@@ -758,25 +787,49 @@ pub fn resize(id: &str, cols: usize, rows: usize) -> Result<Receiver<()>, String
     Ok(done)
 }
 
+/// How long [`close`] waits for a pseudoconsole to come down before it lets
+/// the teardown finish on its own. Normally that is a few milliseconds; the
+/// wait only runs out on a console that is wedged, and a caller - a promise the
+/// window is awaiting - must hear back regardless.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
 /// Ends a session for good. Tearing a pseudoconsole down blocks until the
 /// console's own pump lets go, so this is never called on a thread that draws.
+///
+/// The session leaves the registry first, on a line of its own, and the
+/// registry lock is let go before anything else happens. It used to be a
+/// temporary in the `if let`, which kept it held through the whole teardown -
+/// and every keystroke, resize and list in every other terminal waited on a
+/// `ClosePseudoConsole` in this one.
+///
+/// The teardown itself runs on a thread of its own, waited on for at most
+/// [`CLOSE_WAIT`]. The shell is killed before that through its own process
+/// handle, so even a teardown stuck behind a resize leaves nothing running.
 pub fn close(id: &str) {
-    if let Some(session) = registry().lock().unwrap().remove(id) {
-        session.alive.store(false, Ordering::Relaxed);
-        // Closing a terminal is the one thing that means its history is over.
-        // Quitting is not: that is what the streams are kept for.
-        *session.log.lock().unwrap() = None;
-        if let Some(key) = &session.history_key {
-            history::forget_history(key);
-        }
-        session.pty.lock().unwrap().close();
+    let removed = lock(registry()).remove(id);
+    let Some(session) = removed else {
+        return;
+    };
+    session.alive.store(false, Ordering::Relaxed);
+    // Closing a terminal is the one thing that means its history is over.
+    // Quitting is not: that is what the streams are kept for.
+    *lock(&session.log) = None;
+    if let Some(key) = &session.history_key {
+        history::forget_history(key);
     }
+    session.process.terminate();
+    let (done, finished) = channel::<()>();
+    std::thread::spawn(move || {
+        lock(&session.pty).close();
+        let _ = done.send(());
+    });
+    let _ = finished.recv_timeout(CLOSE_WAIT);
 }
 
 /// Every session, oldest first. Every `info` reads a title out of a grid the
 /// reader thread is writing to, so this waits on those locks.
 pub fn list() -> Vec<TermInfo> {
-    let sessions: Vec<Arc<Session>> = registry().lock().unwrap().values().cloned().collect();
+    let sessions: Vec<Arc<Session>> = lock(registry()).values().cloned().collect();
     let mut out: Vec<TermInfo> = sessions.iter().map(|s| s.info()).collect();
     // `t9` before `t10`: the ids are a counter, so order by its number.
     out.sort_by_key(|info| info.id[1..].parse::<u64>().unwrap_or(u64::MAX));
@@ -785,20 +838,25 @@ pub fn list() -> Vec<TermInfo> {
 
 /// Kills every session. Called as the host exits so no orphaned shell outlives
 /// it.
+///
+/// Nothing here waits on a session's `pty` lock. Killing a shell needs only its
+/// process handle, and the lock can be held by a resize stuck on a wedged
+/// console - waiting for it here is how quitting the app used to hang for good.
+/// The pseudoconsoles are closed on a thread of their own that the exit does
+/// not wait for: once the shells are dead, a console that will not come down is
+/// the operating system's to reap with the process.
 pub fn shutdown() {
-    let sessions: Vec<_> = registry()
-        .lock()
-        .unwrap()
+    let sessions: Vec<_> = lock(registry())
         .drain()
         .map(|(_, session)| session)
         .collect();
     for session in &sessions {
         session.alive.store(false, Ordering::Relaxed);
-        session.pty.lock().unwrap().terminate_child();
+        session.process.terminate();
     }
     std::thread::spawn(move || {
         for session in sessions {
-            session.pty.lock().unwrap().close();
+            lock(&session.pty).close();
         }
     });
 }

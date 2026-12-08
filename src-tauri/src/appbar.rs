@@ -5,12 +5,17 @@
 //! Windows shrinks the work area, so maximizing an application stops at the
 //! sidebar instead of disappearing under it.
 //!
-//! Docking and placing the bar are a handful of user32/shell32 messages made on
-//! the main thread, because the subclass and the appbar belong to the thread
-//! that owns the window. Every `SHAppBarMessage` is still a blocking round trip
-//! into Explorer, though, so anything that recurs on a timer or a shell
-//! notification — reading or setting the taskbar's auto-hide state — runs on a
-//! thread of its own. Building the webview goes off-thread like every other
+//! The subclass that hears the shell's notifications belongs to the thread that
+//! owns the window, so it is set and removed on the main thread. Nothing else
+//! about the appbar has to be: the shell knows the bar by its handle, not by
+//! the thread that asked. Every `SHAppBarMessage` is a blocking round trip into
+//! Explorer with no timeout, so every one of them — registering, negotiating
+//! the edge, removing, reading and setting the taskbar's auto-hide state — is
+//! made on one appbar thread of its own (`on_appbar_thread`), in the order it
+//! was asked for. The window thread only asks, and moves the window to the
+//! rectangle the shell settled on when the answer is posted back
+//! (`APPLY_PLACE`). An Explorer that is busy or hung then stalls that one
+//! thread, not the rail. Building the webview goes off-thread like every other
 //! window in the app.
 //!
 //! Two things must always be undone, or they outlive the process and leave a
@@ -61,6 +66,9 @@ const APPBAR_CALLBACK: u32 = WM_APP + 0x40;
 const RECHECK_TASKBAR: u32 = WM_APP + 0x41;
 /// Posted when the rail is found somewhere other than where `place` put it.
 const REPLACE_RAIL: u32 = WM_APP + 0x42;
+/// Posted by the appbar thread when the shell has agreed a rectangle for the
+/// rail: the window thread moves it there (`apply_place`).
+const APPLY_PLACE: u32 = WM_APP + 0x43;
 const SUBCLASS_ID: usize = 0x5744;
 
 /// Width in device-independent pixels, before the monitor's scaling.
@@ -78,17 +86,19 @@ static WIDTH: AtomicU32 = AtomicU32::new(DEFAULT_WIDTH);
 /// `u32::MAX` means we have not touched it.
 static TASKBAR_WAS: AtomicU32 = AtomicU32::new(u32::MAX);
 
-/// True while this thread is inside a menu's modal loop.
+/// True while the window thread is inside a menu's modal loop.
 ///
 /// `SHAppBarMessage` is not a message — it is a blocking round trip into
 /// Explorer, and it may only be made from a thread that is free to answer
-/// Explorer back. A tracking menu is exactly when this thread is not: it has
-/// the mouse captured and the shell is busy with its own notification area,
-/// so the call goes out and never returns. The window is then dead for good,
-/// with no work in flight to point at and nothing left to do but kill it.
+/// Explorer back. A tracking menu is exactly when the window thread is not: it
+/// has the mouse captured and the shell is busy with its own notification
+/// area, so a call made from it went out and never returned, and the window
+/// was dead for good. The calls are made on the appbar thread now, so the
+/// window thread no longer waits on one; this is still kept because moving the
+/// rail out from under an open menu is not something to do anyway.
 ///
-/// So while a menu is up, this thread makes no such call. What the shell
-/// asked for is remembered and done when the menu closes.
+/// So while a menu is up, the rail is not placed. What the shell asked for is
+/// remembered and done when the menu closes.
 static IN_MENU: AtomicBool = AtomicBool::new(false);
 /// A shell notification that arrived while a menu was up.
 static PLACE_DEFERRED: AtomicBool = AtomicBool::new(false);
@@ -176,12 +186,11 @@ unsafe fn reclaim(hwnd: HWND) {
     // into the shell, and the shell it would be asking is the one that just
     // died or is still hanging — which is the call this file already warns
     // never comes back. The new Explorer has no record of us to clear.
-    let mut data = appbar_data(hwnd);
-    shell(
-        ABM_NEW,
-        "SHAppBarMessage ABM_NEW (shell restarted)",
-        &mut data,
-    );
+    //
+    // Registering is a round trip into the new Explorer, which is slowest to
+    // answer right after it has started: it goes to the appbar thread, with
+    // the placement that has to follow it.
+    register_and_place(hwnd, "SHAppBarMessage ABM_NEW (shell restarted)");
     // The new shell's taskbar windows are new, and visible: hidden is not a
     // state Explorer inherits, so it has to be asked for again.
     if HIDE_TASKBAR.load(Ordering::SeqCst) {
@@ -190,7 +199,6 @@ unsafe fn reclaim(hwnd: HWND) {
         disarm_tray_watch();
         hide_taskbar_now(hwnd);
     }
-    place(hwnd);
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -243,6 +251,77 @@ unsafe fn shell(message: u32, what: &'static str, data: &mut APPBARDATA) -> usiz
 /// blocking call can say which side of the rule it is on.
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 
+/// A piece of work for the appbar thread.
+type AppbarJob = Box<dyn FnOnce() + Send>;
+
+/// Run `job` on the appbar thread, after everything asked of it before.
+///
+/// One thread, not one per call, because the order matters: registering has
+/// to land before the first placement, a placement before the removal that
+/// follows it, and setting the taskbar's state must not overtake putting it
+/// back. A queue gives that for free; a thread per call would race.
+///
+/// The thread is started on first use and lives as long as the process. A job
+/// that panics is caught, so one bad answer from the shell cannot take the
+/// thread — and every later dock and undock with it — down. Returns false
+/// only if the thread could not be started at all.
+fn on_appbar_thread(job: impl FnOnce() + Send + 'static) -> bool {
+    static QUEUE: OnceLock<Option<std::sync::mpsc::Sender<AppbarJob>>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<AppbarJob>();
+        std::thread::Builder::new()
+            .name("wint-appbar".into())
+            .spawn(move || {
+                for job in receive {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            })
+            .ok()
+            .map(|_| send)
+    });
+    queue
+        .as_ref()
+        .is_some_and(|queue| queue.send(Box::new(job)).is_ok())
+}
+
+/// Run `job` on the appbar thread and wait for it, but never past `deadline`.
+///
+/// Only for the moments when waiting is the point: the app is exiting and the
+/// taskbar and work area should still be given back if Explorer can take
+/// them, or a command off the window thread wants to report the state after
+/// the change it asked for. Returns whether the job finished in time.
+fn on_appbar_thread_within(
+    job: impl FnOnce() + Send + 'static,
+    deadline: std::time::Duration,
+) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    let queued = on_appbar_thread(move || {
+        job();
+        let _ = done.send(());
+    });
+    queued && finished.recv_timeout(deadline).is_ok()
+}
+
+/// How long the app waits, on its way out, for Explorer to take back the work
+/// area and the taskbar. Long enough for a busy shell; short enough that a
+/// hung one does not hold the exit hostage.
+const EXIT_DEADLINE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Register the bar with the shell, then place it — both on the appbar thread,
+/// as one job so no other placement can slip in between.
+unsafe fn register_and_place(hwnd: HWND, what: &'static str) {
+    let raw = hwnd.0 as isize;
+    on_appbar_thread(move || unsafe {
+        if HOST.load(Ordering::SeqCst) != raw {
+            return;
+        }
+        let hwnd = HWND(raw as *mut c_void);
+        let mut data = appbar_data(hwnd);
+        shell(ABM_NEW, what, &mut data);
+        negotiate(hwnd);
+    });
+}
+
 fn appbar_data(hwnd: HWND) -> APPBARDATA {
     APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -287,10 +366,55 @@ fn notify_pos_changed(hwnd: HWND) {
 
 /// Claim the edge and move the window onto it.
 ///
+/// Called on the window thread, and returns at once: the negotiation with the
+/// shell runs on the appbar thread (`negotiate`), and the window is moved when
+/// its answer is posted back (`apply_place`). The shell sends these
+/// notifications in bursts — a monitor change brings several at once — so a
+/// request made while another is still waiting its turn is folded into it:
+/// the one that runs reads the edge and width as they are by then.
+unsafe fn place(hwnd: HWND) {
+    if PLACE_QUEUED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let raw = hwnd.0 as isize;
+    let queued = on_appbar_thread(move || {
+        // Cleared before the work, not after: a request that arrives while
+        // the shell is answering may carry a change this run did not see,
+        // and has to get a run of its own.
+        PLACE_QUEUED.store(false, Ordering::SeqCst);
+        unsafe { negotiate(HWND(raw as *mut c_void)) };
+    });
+    if !queued {
+        PLACE_QUEUED.store(false, Ordering::SeqCst);
+    }
+}
+
+/// True while a placement is queued on the appbar thread and not yet started.
+static PLACE_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// The rectangle the shell last agreed to, waiting for the window thread to
+/// move the rail onto it. Only ever held for the copy in or out.
+static PLACE_RESULT: std::sync::Mutex<Option<RECT>> = std::sync::Mutex::new(None);
+
+/// How many times `apply_place` has moved the rail, so `sidebar_open` can wait
+/// — off the window thread — for the first placement before showing it.
+static PLACED_COUNT: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+static PLACED_SIGNAL: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Ask the shell for our edge: the appbar thread's half of `place`.
+///
 /// `ABM_QUERYPOS` lets the shell push us aside for appbars that were there
 /// first; it is allowed to move the rectangle along the docking axis, so the
 /// thickness is reapplied afterwards before `ABM_SETPOS` makes it final.
-unsafe fn place(hwnd: HWND) {
+///
+/// Blocks on Explorer: only ever run on the appbar thread.
+unsafe fn negotiate(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    // Undocked, or docked again as another window, while this waited its
+    // turn: the removal queued behind it is what counts now.
+    if HOST.load(Ordering::SeqCst) != hwnd.0 as isize || !IsWindow(Some(hwnd)).as_bool() {
+        return;
+    }
     let edge = EDGE.load(Ordering::SeqCst);
     let dpi = match GetDpiForWindow(hwnd) {
         0 => 96,
@@ -333,7 +457,7 @@ unsafe fn place(hwnd: HWND) {
     // QUERYPOS may move the rectangle along the docking axis to make room for
     // appbars that were there first; the thickness is reapplied before SETPOS,
     // which may move it again. Both answers count.
-    let negotiate = |data: &mut APPBARDATA| -> (RECT, RECT) {
+    let ask = |data: &mut APPBARDATA| -> (RECT, RECT) {
         data.rc = wanted;
         shell(ABM_QUERYPOS, "SHAppBarMessage ABM_QUERYPOS", data);
         let queried = data.rc;
@@ -360,23 +484,48 @@ unsafe fn place(hwnd: HWND) {
     // again. If the push survives that, another appbar really is at the edge
     // and the rail sits beside it - and later calls leave it alone, so two
     // appbars never trade re-registrations back and forth.
-    let (queried, set) = negotiate(&mut data);
+    let (queried, set) = ask(&mut data);
     if (pushed(&queried) || pushed(&set)) && !PUSHED.load(Ordering::SeqCst) {
         let mut fresh = appbar_data(hwnd);
         shell(ABM_REMOVE, "SHAppBarMessage ABM_REMOVE (stale position)", &mut fresh);
         shell(ABM_NEW, "SHAppBarMessage ABM_NEW (stale position)", &mut fresh);
-        let (again_q, again_s) = negotiate(&mut data);
+        let (again_q, again_s) = ask(&mut data);
         let line = format!(
             "Explorer moved the rail off the screen edge: wanted {}..{}, QUERYPOS gave {}..{}, SETPOS {}..{}; after registering again {}..{} / {}..{}",
             wanted.left, wanted.right, queried.left, queried.right, set.left, set.right,
             again_q.left, again_q.right, again_s.left, again_s.right,
         );
-        // Written from a thread of its own: this runs on the drawing thread.
+        // Written from a thread of its own, so the next negotiation in the
+        // queue does not wait on the log file.
         std::thread::spawn(move || crate::health::record("appbar", line));
     }
     PUSHED.store(pushed(&data.rc), Ordering::SeqCst);
 
-    let rc = data.rc;
+    // The window itself is moved by the thread that owns it. Only the newest
+    // answer matters, so a burst of them leaves one rectangle to apply.
+    *PLACE_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(data.rc);
+    let _ = PostMessageW(Some(hwnd), APPLY_PLACE, WPARAM(0), LPARAM(0));
+}
+
+/// Move the rail onto the rectangle the shell agreed to: the window thread's
+/// half of `place`. Only user32 calls on our own window, nothing that waits.
+unsafe fn apply_place(hwnd: HWND) {
+    if HOST.load(Ordering::SeqCst) != hwnd.0 as isize {
+        return;
+    }
+    // The answer came back while a menu opened: the rail stays put under it,
+    // and is asked for afresh when the menu closes.
+    if IN_MENU.load(Ordering::SeqCst) {
+        PLACE_DEFERRED.store(true, Ordering::SeqCst);
+        return;
+    }
+    let Some(rc) = PLACE_RESULT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
     PLACED_LEFT.store(rc.left, Ordering::SeqCst);
     PLACED_RIGHT.store(rc.right, Ordering::SeqCst);
     // Asking for HWND_TOPMOST again does not just keep the rail topmost, it
@@ -399,6 +548,20 @@ unsafe fn place(hwnd: HWND) {
             SWP_NOACTIVATE
         },
     );
+    *PLACED_COUNT.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    PLACED_SIGNAL.notify_all();
+}
+
+/// How many placements have been applied so far; see `wait_for_placement`.
+fn placements() -> u64 {
+    *PLACED_COUNT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Block until a placement after `seen` has been applied, or `deadline` has
+/// passed. Never on the window thread: it is the one that applies them.
+fn wait_for_placement(seen: u64, deadline: std::time::Duration) {
+    let count = PLACED_COUNT.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = PLACED_SIGNAL.wait_timeout_while(count, deadline, |count| *count == seen);
 }
 
 /// Put a window of ours back somewhere it can actually be seen, and say
@@ -496,6 +659,9 @@ pub(crate) unsafe fn ensure_on_screen(
 }
 
 /// Read the real taskbar's auto-hide / always-on-top state.
+///
+/// Blocks on Explorer, and has been seen to for 7.9 s: only on the appbar
+/// thread or another thread of its own, never the window thread.
 unsafe fn taskbar_state() -> u32 {
     let mut data = APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -504,6 +670,7 @@ unsafe fn taskbar_state() -> u32 {
     shell(ABM_GETSTATE, "SHAppBarMessage ABM_GETSTATE", &mut data) as u32
 }
 
+/// Set it. Blocks on Explorer exactly as reading it does.
 unsafe fn set_taskbar_state(value: u32) {
     let mut data = APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -513,7 +680,7 @@ unsafe fn set_taskbar_state(value: u32) {
     shell(ABM_SETSTATE, "SHAppBarMessage ABM_SETSTATE", &mut data);
 }
 
-/// Make sure the real taskbar is auto-hidden, from a thread of its own.
+/// Make sure the real taskbar is auto-hidden, from the appbar thread.
 ///
 /// Reading and setting the taskbar's state are `SHAppBarMessage` round trips
 /// into Explorer with no timeout, and neither needs our window: the taskbar
@@ -522,26 +689,26 @@ unsafe fn set_taskbar_state(value: u32) {
 /// moment of Explorer being busy froze the rail for as long as Explorer took
 /// (7.9 s in one health log, stuck in `ABM_GETSTATE`).
 ///
-/// Only one check runs at a time: if Explorer is hung, the re-checks that
-/// follow are dropped rather than piling up threads behind it.
+/// They share the appbar thread with everything else that talks to the shell,
+/// so a re-check can never overtake an undock putting the taskbar back. Only
+/// one waits its turn at a time: if Explorer is hung, the re-checks that follow
+/// are folded into the one already queued rather than piling up behind it.
 fn reassert_auto_hide() {
-    static RUNNING: AtomicBool = AtomicBool::new(false);
-    if RUNNING.swap(true, Ordering::SeqCst) {
+    static QUEUED: AtomicBool = AtomicBool::new(false);
+    if QUEUED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let spawned = std::thread::Builder::new()
-        .name("wint-taskbar-state".into())
-        .spawn(|| {
-            // Docking may have ended, or the setting changed, while this
-            // thread was starting. Undocking puts the taskbar back on the
-            // window thread; hiding it again behind that would undo it.
-            if HOST.load(Ordering::SeqCst) != 0 && HIDE_TASKBAR.load(Ordering::SeqCst) {
-                unsafe { auto_hide_taskbar() };
-            }
-            RUNNING.store(false, Ordering::SeqCst);
-        });
-    if spawned.is_err() {
-        RUNNING.store(false, Ordering::SeqCst);
+    let queued = on_appbar_thread(|| {
+        QUEUED.store(false, Ordering::SeqCst);
+        // Docking may have ended, or the setting changed, while this waited
+        // its turn. Undocking queues putting the taskbar back behind this;
+        // hiding it again would undo that.
+        if HOST.load(Ordering::SeqCst) != 0 && HIDE_TASKBAR.load(Ordering::SeqCst) {
+            unsafe { auto_hide_taskbar() };
+        }
+    });
+    if !queued {
+        QUEUED.store(false, Ordering::SeqCst);
     }
 }
 
@@ -549,7 +716,7 @@ fn reassert_auto_hide() {
 /// put it back. A taskbar that is already auto-hidden is left alone.
 ///
 /// Blocks on Explorer: never call this from the drawing thread — go through
-/// `reassert_auto_hide`.
+/// `reassert_auto_hide`, or run it on the appbar thread.
 unsafe fn auto_hide_taskbar() {
     let now = taskbar_state();
     if now & ABS_AUTOHIDE != 0 {
@@ -757,14 +924,20 @@ fn recheck_taskbar_after_unlock(hwnd: HWND) {
 
 /// Bring the real taskbar back now, even if it was auto-hidden before we came
 /// along. What it was is remembered, so undocking still puts it back.
+///
+/// The taskbar's windows are shown here, on the window thread that hid them
+/// (the hook that keeps them hidden is unhooked from that thread). Its
+/// auto-hide state is read and set on the appbar thread.
 unsafe fn show_taskbar() {
     show_tray_windows();
-    let now = taskbar_state();
-    if now & ABS_AUTOHIDE == 0 {
-        return;
-    }
-    remember_original(now);
-    set_taskbar_state(now & !ABS_AUTOHIDE);
+    on_appbar_thread(|| unsafe {
+        let now = taskbar_state();
+        if now & ABS_AUTOHIDE == 0 {
+            return;
+        }
+        remember_original(now);
+        set_taskbar_state(now & !ABS_AUTOHIDE);
+    });
 }
 
 /// The first change we make records the user's own state; later ones keep it.
@@ -773,17 +946,32 @@ fn remember_original(now: u32) {
         .compare_exchange(u32::MAX, now, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
     {
-        remember_taskbar(Some(now));
+        remember_taskbar(now);
     }
 }
 
+/// Put the taskbar back the way the user had it before we touched it.
+///
+/// The windows come back here, on the window thread that hid them. The
+/// auto-hide state goes back on the appbar thread, and what it was is read
+/// there too: queued behind any check that was still waiting its turn, so a
+/// hide that was asked for earlier can neither undo this afterwards nor slip
+/// its "what it was" past it. A caller on its way out waits for the appbar
+/// thread to drain (`on_appbar_thread_within`), which includes this.
 unsafe fn restore_taskbar() {
     show_tray_windows();
-    let was = TASKBAR_WAS.swap(u32::MAX, Ordering::SeqCst);
-    if was != u32::MAX {
+    on_appbar_thread(|| unsafe {
+        let was = TASKBAR_WAS.swap(u32::MAX, Ordering::SeqCst);
+        if was == u32::MAX {
+            return;
+        }
         set_taskbar_state(was);
-        remember_taskbar(None);
-    }
+        // The note is cleared only once the state is really back, so an exit
+        // that cuts this short leaves it for the next start to recover from.
+        if let Some(note) = taskbar_note() {
+            let _ = std::fs::remove_file(note);
+        }
+    });
 }
 
 /// Where the taskbar's original state is written down while we have it hidden.
@@ -801,23 +989,15 @@ fn taskbar_note() -> Option<std::path::PathBuf> {
     )
 }
 
-/// Write or clear the note. Called from the window thread, so the file work is
-/// handed to a thread of its own.
-fn remember_taskbar(was: Option<u32>) {
-    std::thread::spawn(move || {
-        let Some(note) = taskbar_note() else { return };
-        match was {
-            Some(was) => {
-                if let Some(dir) = note.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&note, was.to_string());
-            }
-            None => {
-                let _ = std::fs::remove_file(&note);
-            }
-        }
-    });
+/// Write the note. Called from the appbar thread — the only place the
+/// taskbar's state is changed — so the file is written in place, before the
+/// state it protects is set.
+fn remember_taskbar(was: u32) {
+    let Some(note) = taskbar_note() else { return };
+    if let Some(dir) = note.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&note, was.to_string());
 }
 
 /// Where the note that we hid the taskbar's windows is written down.
@@ -1064,10 +1244,9 @@ unsafe extern "system" fn sidebar_proc(
         APPBAR_CALLBACK => {
             match wparam.0 as u32 {
                 // Another appbar appeared, moved or resized: re-claim our edge.
-                // `place` asks the shell for a rectangle and waits for the
-                // answer, so it waits for the menu instead. Nothing is lost by
-                // waiting: moving the bar out from under an open menu is not
-                // something to do anyway.
+                // `place` only queues the question for the appbar thread, but
+                // while a menu is up it waits for the menu instead: moving the
+                // bar out from under an open menu is not something to do.
                 ABN_POSCHANGED | ABN_WINDOWARRANGE | ABN_STATECHANGE => {
                     if wparam.0 as u32 == ABN_STATECHANGE {
                         ensure_taskbar_hidden(hwnd);
@@ -1124,6 +1303,11 @@ unsafe extern "system" fn sidebar_proc(
                 place(hwnd);
             }
         }
+        // The appbar thread has the shell's answer: move the rail onto it.
+        APPLY_PLACE => {
+            apply_place(hwnd);
+            return LRESULT(0);
+        }
         // A menu is opening. Every menu on the rail goes through here,
         // including the one a right-click on a tray icon opens, which is
         // where this thread and Explorer used to meet head on.
@@ -1135,8 +1319,10 @@ unsafe extern "system" fn sidebar_proc(
             }
         }
         // The window is going away without anyone calling `sidebar_close` —
-        // the app is exiting, or the webview died. Give the work area back.
-        WM_DESTROY => undock(hwnd),
+        // the app is exiting, or the webview died. Give the work area back,
+        // and wait a moment for Explorer to take it: a process that exits
+        // first leaves the edge reserved until the user logs out.
+        WM_DESTROY => undock(hwnd, Some(EXIT_DEADLINE)),
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -1172,27 +1358,46 @@ unsafe fn moved_by_someone_else(hwnd: HWND) {
     let _ = PostMessageW(Some(hwnd), REPLACE_RAIL, WPARAM(0), LPARAM(0));
 }
 
-unsafe fn undock(hwnd: HWND) {
+/// Stop being an appbar: give the edge back and put the taskbar back.
+///
+/// The subclass and the session notification are undone here, on the window
+/// thread that set them. Telling the shell — `ABM_REMOVE`, then the taskbar's
+/// old state — is queued on the appbar thread, behind any placement still
+/// waiting there, so nothing queued earlier can claim the edge again after it
+/// was given back. `wait` is for the ways out of the app: the window thread
+/// then waits for Explorer, but no longer than that, so the taskbar and the
+/// work area still come back when the shell can take them and a hung shell
+/// cannot hold the exit.
+unsafe fn undock(hwnd: HWND, wait: Option<std::time::Duration>) {
     if HOST.swap(0, Ordering::SeqCst) == 0 {
         return;
     }
-    let mut data = appbar_data(hwnd);
     let _ = WTSUnRegisterSessionNotification(hwnd);
-    shell(ABM_REMOVE, "SHAppBarMessage ABM_REMOVE", &mut data);
     let _ = RemoveWindowSubclass(hwnd, Some(sidebar_proc), SUBCLASS_ID);
+    let raw = hwnd.0 as isize;
+    on_appbar_thread(move || unsafe {
+        let mut data = appbar_data(HWND(raw as *mut c_void));
+        shell(ABM_REMOVE, "SHAppBarMessage ABM_REMOVE", &mut data);
+    });
     restore_taskbar();
+    if let Some(deadline) = wait {
+        // Everything above is queued in order; an empty job behind it
+        // finishes when they have.
+        on_appbar_thread_within(|| {}, deadline);
+    }
 }
 
 /// Register as an appbar (once) and take the edge. Must run on the main thread:
-/// the subclass belongs to the thread that owns the window.
+/// the subclass belongs to the thread that owns the window. Everything said to
+/// the shell is only queued for the appbar thread, so this returns at once;
+/// the window moves onto the edge when the shell has answered.
 unsafe fn dock(hwnd: HWND, hide_taskbar: bool, hide_completely: bool) {
     MAIN_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
     HIDE_TASKBAR.store(hide_taskbar, Ordering::SeqCst);
     HIDE_COMPLETELY.store(hide_completely, Ordering::SeqCst);
     let raw = hwnd.0 as isize;
-    if HOST.swap(raw, Ordering::SeqCst) != raw {
-        let mut data = appbar_data(hwnd);
-        shell(ABM_NEW, "SHAppBarMessage ABM_NEW", &mut data);
+    let registering = HOST.swap(raw, Ordering::SeqCst) != raw;
+    if registering {
         let _ = SetWindowSubclass(hwnd, Some(sidebar_proc), SUBCLASS_ID, 0);
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         allow_taskbar_created(hwnd);
@@ -1202,19 +1407,28 @@ unsafe fn dock(hwnd: HWND, hide_taskbar: bool, hide_completely: bool) {
     } else {
         restore_taskbar();
     }
-    place(hwnd);
+    if registering {
+        register_and_place(hwnd, "SHAppBarMessage ABM_NEW");
+    } else {
+        place(hwnd);
+    }
 }
 
 /// Called from the main thread while the app is shutting down. Anything left
 /// registered here would keep the work area shrunk until the user logs out.
+///
+/// The shell is told on the appbar thread like everywhere else, and waited for
+/// with a deadline: long enough that a busy Explorer still gets the taskbar
+/// back, short enough that a hung one cannot keep the app from closing.
 pub(crate) fn teardown() {
     let raw = HOST.load(Ordering::SeqCst);
     unsafe {
         if raw != 0 {
-            undock(HWND(raw as *mut c_void));
+            undock(HWND(raw as *mut c_void), None);
         }
         restore_taskbar();
     }
+    on_appbar_thread_within(|| {}, EXIT_DEADLINE);
 }
 
 /// Run `work` on the thread that owns the window, with the window's handle,
@@ -1370,11 +1584,16 @@ pub async fn sidebar_open(
 
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     // Dock before showing: a window that appears centred and then jumps to the
-    // edge is the flash this ordering exists to avoid.
+    // edge is the flash this ordering exists to avoid. Docking only queues the
+    // shell's side, so the wait for the window to reach the edge is here, off
+    // the window thread, and bounded: a hung Explorer shows the rail late in
+    // the wrong place rather than not at all.
+    let seen = placements();
     on_window_thread(&app, hwnd, move |hwnd| unsafe {
         dock(hwnd, hide_taskbar, hide_completely)
     })
     .await?;
+    off_thread(move || wait_for_placement(seen, std::time::Duration::from_secs(2))).await;
     window.show().map_err(|e| e.to_string())?;
     Ok(changed(&app).await)
 }
@@ -1427,10 +1646,15 @@ pub async fn sidebar_close(app: AppHandle) -> Result<SidebarState, String> {
     }
     if let Some(window) = app.get_webview_window(SIDEBAR_LABEL) {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
-        on_window_thread(&app, hwnd, |hwnd| unsafe { undock(hwnd) }).await?;
+        on_window_thread(&app, hwnd, |hwnd| unsafe { undock(hwnd, None) }).await?;
+        // The removal is queued on the appbar thread with this window's
+        // handle. Let it reach the shell before the handle is destroyed —
+        // waited for here, off the window thread, and only so long.
+        off_thread(|| on_appbar_thread_within(|| {}, EXIT_DEADLINE)).await;
         let _ = window.destroy();
     } else {
-        teardown();
+        // `teardown` waits on the shell, so not on the async runtime.
+        off_thread(teardown).await;
     }
     Ok(changed(&app).await)
 }
@@ -1440,16 +1664,27 @@ pub async fn sidebar_close(app: AppHandle) -> Result<SidebarState, String> {
 /// did without asking.
 ///
 /// Hiding the taskbar is no longer done on the window thread, so it may still
-/// be under way. It is done here as well, and waited for, so what this reports
-/// is the taskbar after the change rather than before it. Asking twice is
-/// harmless: a taskbar already auto-hidden is left alone.
+/// be under way. It is asked for here as well, on the appbar thread behind
+/// whatever the change queued, and waited for, so what this reports is the
+/// taskbar after the change rather than before it. Asking twice is harmless:
+/// a taskbar already auto-hidden is left alone.
 async fn changed(app: &AppHandle) -> SidebarState {
     use tauri::Emitter;
     let now = off_thread(|| {
-        if HOST.load(Ordering::SeqCst) != 0 && HIDE_TASKBAR.load(Ordering::SeqCst) {
-            unsafe { auto_hide_taskbar() };
+        let (send, receive) = std::sync::mpsc::channel();
+        let queued = on_appbar_thread(move || {
+            if HOST.load(Ordering::SeqCst) != 0 && HIDE_TASKBAR.load(Ordering::SeqCst) {
+                unsafe { auto_hide_taskbar() };
+            }
+            let _ = send.send(state());
+        });
+        // The appbar thread is gone only if it could never be started; the
+        // state is then read here, as it was before there was one.
+        if queued {
+            receive.recv().unwrap_or_default()
+        } else {
+            state()
         }
-        state()
     })
     .await
     .unwrap_or_default();
@@ -2319,16 +2554,25 @@ fn settings_file() -> Option<std::path::PathBuf> {
     )
 }
 
+/// The settings, read from disk the first time and from memory after that.
+///
+/// The lock is never held across the read. `sidebar_settings_set` takes it
+/// too, and a save that had to wait for a slow disk (or one waking from
+/// sleep) behind a first load is a click on the tool page that does nothing
+/// for as long. So the file is read with the lock released, and stored only
+/// if nothing was saved meanwhile: a save is newer than the file, and wins.
 fn load_settings() -> serde_json::Value {
-    let mut cached = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(value) = cached.as_ref() {
+    if let Some(value) = SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return value.clone();
     }
-    let value = settings_file()
+    let read = settings_file()
         .and_then(|file| load_json_durably(&file))
         .unwrap_or_else(|| serde_json::json!({}));
-    *cached = Some(value.clone());
-    value
+    SETTINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert(read)
+        .clone()
 }
 
 /// The saved settings, `{}` until something has been changed. Each page fills

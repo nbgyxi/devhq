@@ -194,7 +194,7 @@ window.addEventListener("storage", (event) => {
 });
 function saveTransfer() {
   if (!popoutHandoff) return;
-  try { localStorage.setItem(TRANSFER_KEY, JSON.stringify({ savedAt: Date.now(), state: exportState() })); }
+  try { localStorage.setItem(TRANSFER_KEY, JSON.stringify({ savedAt: Date.now(), state: exportState({ listing: true }) })); }
   catch (_) { /* The pop-out can still open at the same folder without it. */ }
 }
 
@@ -516,7 +516,7 @@ const searchPlace = () => (fx.path === THIS_PC ? "This PC" : nameOf(fx.path));
 const atDrives = () => fx.path === THIS_PC && !fx.search;
 
 function searchDetail(search) {
-  const found = search.entries.length;
+  const found = search.entries.length + (search.incoming?.length || 0);
   return `${search.folders.toLocaleString()} folder${search.folders === 1 ? "" : "s"} read · ${found.toLocaleString()} found`;
 }
 
@@ -559,17 +559,50 @@ function searchBatch(payload) {
   if (!search || payload?.token !== search.token) return;
   search.folders = payload.folders || search.folders;
   if (payload.current) search.current = payload.current;
-  if (search.running) window.wintWork?.updateWork("explorer-search", searchDetail(search));
   if (payload.entries?.length) {
-    // A new array, not a push: the visible-rows cache is keyed on it.
-    search.entries = search.entries.concat(payload.entries);
-    dirty();
+    // Held, not shown yet. A walk over a whole drive sends batches far faster
+    // than the screen refreshes, and each one used to replace the list, sort
+    // every match found so far and rebuild the tool - several times inside
+    // one frame, which is how a search made the window stutter in proportion
+    // to how well it was going. Matches gather here and are taken in once
+    // per frame by flushSearch().
+    search.incoming = search.incoming ? search.incoming.concat(payload.entries) : payload.entries.slice();
+    queueSearchFlush();
   } else paintSearchStatus();
+  if (search.running) window.wintWork?.updateWork("explorer-search", searchDetail(search));
+}
+
+let searchFlushQueued = false;
+function queueSearchFlush() {
+  if (searchFlushQueued) return;
+  searchFlushQueued = true;
+  requestAnimationFrame(flushSearch);
+}
+
+/** Takes in every match that arrived since the last frame, as one append.
+ *  `appendBase` and `appendTail` tell visible() that the new list is the old
+ *  one with these on the end, so it can sort only the newcomers and merge
+ *  them in rather than sorting the whole list again. Also called directly by
+ *  anything that needs the list complete now - the end of the search, or a
+ *  rename or delete patching it - since a hidden webview gets no frames. */
+function flushSearch() {
+  searchFlushQueued = false;
+  const search = fx.search;
+  if (!search?.incoming?.length) return;
+  const tail = search.incoming;
+  search.incoming = null;
+  const base = search.entries;
+  // A new array, not a push: the visible-rows cache is keyed on it.
+  search.entries = base.concat(tail);
+  search.appendBase = base;
+  search.appendTail = tail;
+  dirty();
 }
 
 function searchDone(payload) {
   const search = fx.search;
   if (!search || payload?.token !== search.token) return;
+  flushSearch();
   const summary = payload.summary || {};
   search.summary = { ...summary, cancelled: summary.cancelled || !search.running };
   search.folders = summary.folders ?? search.folders;
@@ -641,6 +674,7 @@ function restoreSearch(child) {
  *  re-reads a search the way a folder is re-read. */
 function patchSearch(gone, renamed = new Map()) {
   if (!fx.search) return;
+  flushSearch();
   const drop = new Set(gone.map(normal));
   fx.search.entries = fx.search.entries
     .filter((entry) => !drop.has(normal(entry.path)))
@@ -745,15 +779,51 @@ function visible() {
   // matches are a different list even though the knobs did not move.
   const source = listed();
   if (visibleCache && visibleCache.source === source && visibleKey === key) return visibleCache.value;
-  visibleCache = { source, value: computeVisible() };
+  // A search batch only adds to the end of the list it replaced. When that
+  // is all that changed since the cache was made, the newcomers are filtered
+  // and sorted on their own and merged into rows that are already in order -
+  // a few hundred comparisons for a batch, where sorting the whole list again
+  // was tens of thousands on every frame of a big search.
+  const search = fx.search;
+  const appended = visibleCache && visibleKey === key && search
+    && source === search.entries && visibleCache.source === search.appendBase && search.appendTail;
+  visibleCache = { source, value: appended ? extendVisible(visibleCache.value, search.appendTail) : computeVisible() };
   visibleKey = key;
   // A different list means the rows on screen are stale whatever the scroll says.
   virtualStart = -1;
   return visibleCache.value;
 }
 
+// One collator each, built once. `localeCompare` with options builds a fresh
+// one behind the scenes on every call, and a sort calls it n·log n times.
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const plainCollator = new Intl.Collator();
+
 function computeVisible() {
-  const all = listed().filter((entry) => fx.showHidden || !entry.hidden);
+  const { all, named, typed } = visibleParts(listed());
+  return { named, shown: typed.sort(visibleOrder()), total: all.length };
+}
+
+/** The cached rows with `tail` added, as if computeVisible() had seen it all:
+ *  filtered the same way, then merged. Ties keep the earlier row first, which
+ *  is what a stable sort over the joined list would have done. */
+function extendVisible(previous, tail) {
+  const { all, named, typed } = visibleParts(tail);
+  const order = visibleOrder();
+  const fresh = typed.sort(order);
+  const old = previous.shown;
+  const shown = new Array(old.length + fresh.length);
+  let i = 0, j = 0, k = 0;
+  while (i < old.length && j < fresh.length) shown[k++] = order(old[i], fresh[j]) <= 0 ? old[i++] : fresh[j++];
+  while (i < old.length) shown[k++] = old[i++];
+  while (j < fresh.length) shown[k++] = fresh[j++];
+  return { named: previous.named.concat(named), shown, total: previous.total + all.length };
+}
+
+/** The filters, without the order. `typed` is always a new array, so the
+ *  caller may sort it in place. */
+function visibleParts(list) {
+  const all = list.filter((entry) => fx.showHidden || !entry.hidden);
   // During a search the box holds the query, which Rust has already applied -
   // and a wildcard like "*.pdf" would match nothing as a plain substring.
   const needle = fx.search ? "" : fx.filter.trim().toLowerCase();
@@ -763,20 +833,23 @@ function computeVisible() {
     if (fx.exts.size && (entry.isDir || !fx.exts.has(entry.ext || "—"))) return false;
     return true;
   });
+  return { all, named, typed };
+}
+
+function visibleOrder() {
   const direction = fx.desc ? -1 : 1;
-  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-  const shown = [...typed].sort((a, b) => {
+  const byName = (a, b) => nameCollator.compare(a.name, b.name);
+  return (a, b) => {
     // Folders lead every order. Sorting them in among the files by size or
     // date is sorting them by a number a folder does not have.
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     if (fx.sort === "size") return direction * (a.bytes - b.bytes) || byName(a, b);
     if (fx.sort === "modified") return direction * (a.modified - b.modified) || byName(a, b);
     if (fx.sort === "created") return direction * (a.created - b.created) || byName(a, b);
-    if (fx.sort === "where" && fx.search) return direction * whereOf(a.path).localeCompare(whereOf(b.path), undefined, { numeric: true, sensitivity: "base" }) || byName(a, b);
-    if (fx.sort === "type") return direction * (a.ext || "").localeCompare(b.ext || "") || byName(a, b);
+    if (fx.sort === "where" && fx.search) return direction * nameCollator.compare(whereOf(a.path), whereOf(b.path)) || byName(a, b);
+    if (fx.sort === "type") return direction * plainCollator.compare(a.ext || "", b.ext || "") || byName(a, b);
     return direction * byName(a, b);
-  });
-  return { named, shown, total: all.length };
+  };
 }
 
 async function loadBookmarks() {
@@ -1001,7 +1074,32 @@ async function runDelete(targets, recycle) {
   dirty();
   // The seconds are what show a long Recycle Bin move is still alive. They
   // patch the strip, never the whole tool.
-  const tick = setInterval(paintOp, 1000);
+  //
+  // The same tick is the watchdog. A batch ends when Rust sends
+  // `explorer-delete:done`, and if that event is never sent - the worker
+  // died, the listener was not attached yet - the promise below never
+  // settled: the strip said "Deleting" forever, the status bar kept its
+  // spinner and every later delete queued behind a run that would not end.
+  // Rust reports progress for every item and every file inside a permanent
+  // delete, so half a minute with no word at all is not a slow delete but a
+  // lost one. It is treated as stopped, and said so. The one exception is a
+  // move to the Recycle Bin: Windows takes a folder whole and says nothing
+  // until it is done, so silence there is normal for a while longer.
+  const tick = setInterval(() => {
+    paintOp();
+    const silentFor = Date.now() - (run.heardAt || 0);
+    const limit = run.items[run.index]?.recycle ? 180000 : 30000;
+    if (run.resolve && silentFor > limit) {
+      const lost = run.resolve;
+      run.resolve = null;
+      const batch = run.items.slice(run.batchStart, run.sent);
+      run.lostTrack = Math.round(limit / 1000);
+      lost({
+        results: batch.map(() => ({ error: `No word from the delete for ${run.lostTrack} seconds, so WinT stopped waiting. It may still have finished - check the folder.` })),
+        stopped: true,
+      });
+    }
+  }, 1000);
   try {
     while (run.sent < run.items.length && !run.stopping) {
       const batch = run.items.slice(run.sent);
@@ -1010,6 +1108,7 @@ async function runDelete(targets, recycle) {
       run.index = run.batchStart;
       run.itemStartedAt = Date.now();
       run.progress = null;
+      run.heardAt = Date.now();
       run.token = mintInstance();
       const outcome = await new Promise((resolve) => {
         run.resolve = resolve;
@@ -1035,6 +1134,7 @@ async function runDelete(targets, recycle) {
     run.running = false;
     run.finishedAt = Date.now();
     window.wintWork?.endWork(key);
+    if (run.lostTrack) note(`Lost track of the delete after ${run.lostTrack} seconds with no word from it - check the folder`);
     announce(run.items.map((item) => parentOf(item.path)));
     dirty();
   }
@@ -1049,6 +1149,7 @@ async function runDelete(targets, recycle) {
 function deleteProgress(payload) {
   const run = fx.op;
   if (!run?.running || payload?.token !== run.token) return;
+  run.heardAt = Date.now();
   const index = run.batchStart + (payload.item || 0);
   // A new item moves the "Deleting…" tag in the list, which only a repaint
   // can do; everything else in a progress event is the strip's alone.
@@ -1275,8 +1376,13 @@ async function toClipboard(paths, cut) {
 async function paste(dest = fx.path) {
   if (fx.search && same(dest, fx.path)) return note("Open a folder to paste into it");
   if (!writable(dest)) return;
+  // Reading the clipboard is a round trip through the Windows shell, which
+  // can take a moment when another program holds the clipboard open. The
+  // status bar says so from the click, rather than nothing until the copy
+  // line appears.
   let clip = null;
-  try { clip = await invoke("explorer_clipboard_get"); } catch (error) { return note(String(error)); }
+  window.wintWork?.beginWork("explorer-paste", "Reading the clipboard");
+  try { clip = await invoke("explorer_clipboard_get"); } catch (error) { return note(String(error)); } finally { window.wintWork?.endWork("explorer-paste"); }
   if (!clip?.paths?.length) return note("There are no files on the clipboard");
   await transfer(clip.paths, dest, !clip.cut);
   if (clip.cut) fx.cut = [];
@@ -1827,7 +1933,7 @@ function renderChips(counts) {
 
 function renderTypes(counts) {
   const rows = [...counts.exts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .sort((a, b) => b[1] - a[1] || plainCollator.compare(a[0], b[0]))
     .map(([ext, count]) => {
       const on = fx.exts.has(ext);
       const kind = kindById(KIND_OF.get(ext) || "other");
@@ -2745,9 +2851,17 @@ function preparePopout() {
   saveTransfer();
 }
 
-function exportState() {
+/** What Files carries to its next webview. The shell asks for this after
+ *  every change and serialises it to compare with the last copy, so the
+ *  folder listing - every entry of a folder that can hold tens of thousands -
+ *  is left out of that: the next open re-reads the folder anyway (see
+ *  `opened`), and stringifying it on every keystroke in the filter box was
+ *  pure cost. The one hand-off that still wants it is a pop-out, which asks
+ *  for `{ listing: true }` so its first frame is the folder, not skeletons. */
+function exportState(options) {
+  const withListing = options?.listing === true;
   return {
-    roots: fx.roots, bookmarks: fx.bookmarks, path: fx.path, listing: fx.listing, error: fx.error,
+    roots: fx.roots, bookmarks: fx.bookmarks, path: fx.path, listing: withListing ? fx.listing : null, error: fx.error,
     open: [...fx.open], history: fx.history, forward: fx.forward,
     filter: fx.filter, kinds: [...fx.kinds], exts: [...fx.exts],
     sort: fx.sort, desc: fx.desc, showHidden: fx.showHidden, typesOpen: fx.typesOpen,

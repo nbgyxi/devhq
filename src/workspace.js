@@ -51,10 +51,86 @@
   const esc = (v = "") => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const icon = (name) => `<span class="ms" aria-hidden="true">${name}</span>`;
 
-  /* The status bar was removed to free vertical space. say() and busy() are
-     kept as no-ops so the rest of the code does not break. */
-  const say = () => {};
-  const busy = async (text, work) => work();
+  /* ------------------------------------------------------------ status line
+
+     One compact line along the foot of the window says what the workspace is
+     doing and, when it is doing nothing, what it last did. It was taken out
+     once to give the panels its 22 pixels back, and say() and busy() were left
+     as no-ops - which meant every save, every git action and every error in
+     this window happened in silence: a failed save looked exactly like a
+     successful one. It is back, and it is never empty and never hidden.
+
+     busy(text, work) names a piece of work for as long as it runs; several can
+     be in flight at once (a git refresh under a file read), so they are kept
+     by id and the newest is the one shown, with a count of the rest. say()
+     records what just happened, and sayError() does the same in red, so an
+     error stays on the line until something else happens rather than
+     flashing past. Drawing is batched to one write per frame - a burst of
+     say() calls from a stream must not become a burst of layouts. */
+  const statusIconEl = document.getElementById("ws-status-icon");
+  const statusTextEl = document.getElementById("ws-status-text");
+  const statusMoreEl = document.getElementById("ws-status-more");
+  const statusJobs = new Map();
+  let statusJobSeq = 0;
+  let statusLast = { text: `Opened ${projectName}`, error: false };
+  let statusQueued = false;
+  const drawStatus = () => {
+    statusQueued = false;
+    if (!statusTextEl) return;
+    const jobs = [...statusJobs.values()];
+    const running = jobs.length > 0;
+    const text = running ? `${jobs[jobs.length - 1]}…` : statusLast.text;
+    const error = !running && statusLast.error;
+    const iconName = running ? "progress_activity" : error ? "error" : "check_circle";
+    if (statusTextEl.textContent !== text) statusTextEl.textContent = text;
+    statusTextEl.title = text;
+    if (statusIconEl && statusIconEl.textContent !== iconName) statusIconEl.textContent = iconName;
+    if (statusIconEl) {
+      statusIconEl.style.animation = running ? "spin 1s linear infinite" : "";
+      statusIconEl.style.color = error ? "var(--red)" : running ? "var(--accent)" : "";
+    }
+    statusTextEl.style.color = error ? "var(--red)" : "";
+    if (statusMoreEl) statusMoreEl.textContent = jobs.length > 1 ? `+${jobs.length - 1} more` : "";
+  };
+  const queueStatus = () => {
+    if (statusQueued) return;
+    statusQueued = true;
+    requestAnimationFrame(drawStatus);
+  };
+  const say = (text, error = false) => {
+    const value = String(text ?? "").trim();
+    if (!value) return;
+    statusLast = { text: value, error: Boolean(error) };
+    queueStatus();
+  };
+  // Errors from invoke() arrive as bare strings, Errors or objects; all of
+  // them are shown as text, in red, on the line the person is already
+  // watching. Recoverable by definition - the caller has caught it and put
+  // its own state back - so this is not the fault dialog.
+  const sayError = (err) => say(String(err?.message ?? err ?? "Something went wrong"), true);
+  const busy = async (text, work) => {
+    const id = ++statusJobSeq;
+    statusJobs.set(id, String(text));
+    queueStatus();
+    try {
+      return await work();
+    } finally {
+      statusJobs.delete(id);
+      queueStatus();
+    }
+  };
+  queueStatus();
+  // Waits for a promise, but never longer than `ms`: resolves to `fallback`
+  // if it has not settled by then. For the few places - closing the window
+  // above all - where a backend call that never answers must not be allowed
+  // to hold the person hostage.
+  const withTimeout = (promise, ms, fallback = undefined) => {
+    let timer = 0;
+    return Promise.race([
+      Promise.resolve(promise).finally(() => clearTimeout(timer)),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms); }),
+    ]);
+  };
 
   /* --------------------------------------------------------------- layout */
 
@@ -304,12 +380,26 @@
     // Hide browser before resizing so it doesn't interfere or stay visible.
     if (isCenterToggle && browserShown) hideBrowser();
 
+    // The panels change on the click itself. Growing or shrinking the window
+    // around the center panel needs two answers from the backend first -
+    // whether it is maximized, and how big it is - and the layout used to
+    // wait for both, so the button did nothing visible for as long as they
+    // took. Now the layout is drawn first and the window follows; the grid
+    // reflows into the new width on its own when it arrives.
+    render();
+
     // Resize window around the center panel hide/show.
     if (isCenterToggle) {
       try {
         const Size = window.__TAURI__.dpi?.LogicalSize;
-        if (Size && !await win.isMaximized()) {
-          const inner = await win.innerSize();
+        const [maximized, physical, scale] = Size
+          ? await Promise.all([win.isMaximized(), win.innerSize(), win.scaleFactor()])
+          : [true, null, 1];
+        // innerSize() is in physical pixels and the widths measured above are
+        // CSS pixels; on a scaled display adding one to the other grew the
+        // window by the wrong amount, so the size is brought to logical first.
+        const inner = physical?.toLogical ? physical.toLogical(scale) : physical;
+        if (Size && !maximized) {
           const willResize = layout.hidden[slot]
             ? centerW > 0 // Hiding: shrink by center width
             : layout.centerHidden > 0; // Showing: grow back by what was saved
@@ -326,11 +416,11 @@
           }
         }
       } catch (err) {
-        // Silently fail; layout still updates visually even if window doesn't resize.
+        // The layout has already changed; only the window kept its size.
+        // Said, not thrown - there is nothing to put back.
+        sayError(`The window could not be resized: ${String(err?.message ?? err)}`);
       }
     }
-
-    render();
   });
 
   /* -------------------------------------------------------- moving panels */
@@ -472,9 +562,12 @@
   document.querySelectorAll("[data-win]").forEach((button) => {
     button.addEventListener("click", async () => {
       const action = button.dataset.win;
-      if (action === "min") return win.minimize();
-      if (action === "max") return (await win.isMaximized()) ? win.unmaximize() : win.maximize();
-      return win.close();
+      if (action === "min") return win.minimize().catch(sayError);
+      // One call that flips it, rather than asking whether the window is
+      // maximized first and acting on the answer: the question is a round
+      // trip to the backend, and the click sat on it before anything moved.
+      if (action === "max") return win.toggleMaximize().catch(sayError);
+      return win.close().catch(sayError);
     });
   });
 
@@ -501,16 +594,46 @@
     event.preventDefault();
     if (closing) return;
     closing = true;
-    // The last resize or move may still be waiting out its debounce, and where
-    // the window was when it closed is exactly where it should come back.
-    await geometry.save();
-    await panels.get("browser")?.settlePreviewEdit?.();
-    await invoke("workspace_teardown", { window: label, terminals: workspaceTerminals() })
-      .catch(() => {});
-    // `close()` would only ask again - another close request, back through
-    // this same handler, which now prevents it - and the window would sit
-    // there waiting for a second click. It is taken down outright.
-    win.destroy();
+    // Every step below goes to the backend, and every one of them used to be
+    // awaited bare: a write or a size query that never answered meant the
+    // window never went, and because `closing` stayed set, every later click
+    // on the cross was ignored too. Now each backend step gets two seconds at
+    // most, a failure is written to the health log rather than thrown, and
+    // the window is destroyed in `finally` whatever happened - the one way it
+    // stays open is the person choosing to keep editing an unsaved preview.
+    // A call that is cut short is not lost: the command carries on in Rust,
+    // only its answer has nowhere to come back to.
+    let stay = false;
+    say("Closing the workspace");
+    try {
+      // The last resize or move may still be waiting out its debounce, and
+      // where the window was when it closed is exactly where it should come
+      // back.
+      await withTimeout(geometry.save(), 2000)
+        .catch((err) => window.wintErrorLog?.report("workspace close: geometry", err));
+      // The question about an unsaved preview is the person's to answer and
+      // is not timed; only the save it may lead to is.
+      const settled = await panels.get("browser")?.settlePreviewEdit?.({ timeoutMs: 2000 });
+      if (settled === false) {
+        stay = true;
+        return;
+      }
+      await withTimeout(invoke("workspace_teardown", { window: label, terminals: workspaceTerminals() }), 2000)
+        .catch((err) => window.wintErrorLog?.report("workspace close: teardown", err));
+    } catch (err) {
+      window.wintErrorLog?.report("workspace close", err);
+    } finally {
+      if (stay) {
+        closing = false;
+        say("Kept the workspace open");
+      } else {
+        // `close()` would only ask again - another close request, back
+        // through this same handler, which now prevents it - and the window
+        // would sit there waiting for a second click. It is taken down
+        // outright.
+        win.destroy();
+      }
+    }
   }).catch(() => {});
 
   /** Every shell this workspace had: the terminal panel's tabs, and a
@@ -571,7 +694,7 @@
       height: rect.height,
     }).catch((err) => {
       browserShown = false;
-      say(String(err));
+      sayError(err);
     });
   };
 
@@ -759,36 +882,75 @@
         panel.preview.querySelector('[data-preview="save"]').hidden = !dirty;
       };
 
-      const savePreview = async () => {
-        if (!panel.previewDirty || !panel.previewPath) return;
+      // Resolves true once the edit is on disk (or there was nothing to
+      // save), false if the write failed. `timeoutMs` is for closing the
+      // window, which must not wait on a write that never answers: past it,
+      // the write is left to finish in the backend and this says it did not
+      // hear back.
+      let previewSaving = false;
+      const savePreview = async ({ timeoutMs = 0 } = {}) => {
+        if (!panel.previewDirty || !panel.previewPath) return true;
+        if (previewSaving) return false;
         const pre = panel.preview.querySelector(".ws-preview-code pre");
         const text = pre.textContent;
+        const saveButton = panel.preview.querySelector('[data-preview="save"]');
+        previewSaving = true;
+        if (saveButton) saveButton.disabled = true;
         try {
-          await busy(`Saving ${panel.previewName}`, () => invoke("workspace_write_file", { path: panel.previewPath, contents: text }));
+          const write = busy(`Saving ${panel.previewName}`, () => invoke("workspace_write_file", { path: panel.previewPath, contents: text }));
+          const done = await (timeoutMs ? withTimeout(write.then(() => true), timeoutMs, false) : write.then(() => true));
+          if (!done) {
+            sayError(`Saving ${panel.previewName} did not answer in time`);
+            return true;
+          }
           panel.previewOriginal = text;
           setPreviewDirty(false);
           say(`Saved ${panel.previewName}`);
+          return true;
         } catch (err) {
-          say(String(err));
+          sayError(err);
+          return false;
+        } finally {
+          previewSaving = false;
+          if (saveButton) saveButton.disabled = false;
         }
       };
 
       // Asks before whatever is about to happen throws away an edit: closing
       // the preview, opening a different file, navigating the browser, or
-      // closing the window. Resolves once it is safe to proceed - saved,
-      // discarded, or there was nothing to lose.
-      const settlePreviewEdit = async () => {
-        if (!panel.previewDirty) return;
+      // closing the window. Resolves true once it is safe to proceed - saved,
+      // discarded, or there was nothing to lose - and false when the person
+      // chose to keep editing or the save failed, in which case the caller
+      // leaves everything where it is.
+      //
+      // This used to be `window.confirm`, which stops the whole page - the
+      // terminal, the agent stream, the status line - until it is answered,
+      // and only offered OK and Cancel for three choices. WinT's own dialog
+      // keeps the page running and says each choice in words.
+      const settlePreviewEdit = async ({ timeoutMs = 0 } = {}) => {
+        if (!panel.previewDirty) return true;
         const pre = panel.preview.querySelector(".ws-preview-code pre");
-        const wantsSave = window.confirm(
-          `"${panel.previewName}" has unsaved changes.\n\nOK to save them, Cancel to discard.`,
-        );
-        if (wantsSave) {
-          await savePreview();
-        } else {
+        if (!window.wintConfirm) {
+          window.wintErrorLog?.fault("Could not ask about unsaved changes",
+            `${panel.previewName} has unsaved changes and the confirmation dialog did not load, so they were kept.`);
+          return false;
+        }
+        const answer = await window.wintConfirm({
+          title: `Save changes to ${panel.previewName}?`,
+          message: "This file has edits that have not been saved yet.",
+          confirmLabel: "Save",
+          alternateLabel: "Discard",
+          cancelLabel: "Keep editing",
+          icon: "save",
+        });
+        if (answer === true) return savePreview({ timeoutMs });
+        if (answer === "alternate") {
           pre.textContent = panel.previewOriginal;
           setPreviewDirty(false);
+          say(`Discarded the changes to ${panel.previewName}`);
+          return true;
         }
+        return false;
       };
       panel.settlePreviewEdit = settlePreviewEdit;
 
@@ -841,6 +1003,9 @@
         const text = pre.textContent;
         setPreviewDirty(text !== panel.previewOriginal);
         const offset = caretOffset();
+        // html(), not paint(): the caret is put back straight after this,
+        // and the edited text must all be in the element when it is - and
+        // when it is saved. Past 120 KB the rest stays plain while editing.
         pre.innerHTML = window.wintHighlight ? window.wintHighlight.html(text, panel.previewName) : esc(text);
         if (offset !== null) setCaretOffset(offset);
         panel.preview.querySelector(".ws-preview-gutter").textContent =
@@ -879,11 +1044,11 @@
         if (!action) return;
         if (action === "save") return savePreview();
         if (action === "view-diff" || action === "view-file") {
-          if (action === "view-diff") await settlePreviewEdit();
+          if (action === "view-diff" && !(await settlePreviewEdit())) return;
           return setPreviewView(action === "view-diff" ? "diff" : "file");
         }
         if (action === "close") {
-          await settlePreviewEdit();
+          if (!(await settlePreviewEdit())) return;
           panel.previewOpen = false;
           panel.preview.hidden = true;
           // With no page loaded there is nothing behind the preview, so the
@@ -901,13 +1066,56 @@
     resized: () => syncBrowser(),
   });
 
+  /** Draws a file into the preview with the chunked highlighter: the first
+   *  120 KB coloured at once, the rest coloured a chunk at a time in idle
+   *  callbacks, so a big file is in full colour without one long task on the
+   *  thread that draws the window.
+   *
+   *  Until the last chunk lands the element holds only part of the file, and
+   *  the preview is an editor: an edit or a save in that window would read a
+   *  truncated `textContent` and write the tail away. So it stays read-only
+   *  until every character is in, counted as the chunks are appended rather
+   *  than by re-reading the whole text each time. Anything else redrawing the
+   *  element (another file opened) ends the highlighter's run, and the
+   *  observer with it. */
+  function paintPreview(pre, text, name) {
+    pre.__paintWatch?.disconnect();
+    pre.__paintWatch = null;
+    pre.contentEditable = "false";
+    const hl = window.wintHighlight;
+    if (hl?.paint) hl.paint(pre, text, name);
+    else pre.innerHTML = hl ? hl.html(text, name) : esc(text);
+    // The HTML parser turns every \r\n into \n on the way in, so a file with
+    // Windows line endings - most of them, here - is drawn shorter than it is
+    // read. Counted against the raw length it would never be complete, and
+    // the preview would stay read-only for good.
+    const target = text.replace(/\r\n?/g, "\n").length;
+    let drawn = pre.textContent.length;
+    if (drawn >= target) { pre.contentEditable = "true"; return; }
+    const watch = new MutationObserver((records) => {
+      for (const record of records) {
+        // A removal means the element was redrawn by something else - a new
+        // file, or the editor's own recolour - and this run is over.
+        if (record.removedNodes.length) { watch.disconnect(); pre.__paintWatch = null; return; }
+        for (const node of record.addedNodes) drawn += node.textContent.length;
+      }
+      if (drawn >= target) {
+        watch.disconnect();
+        pre.__paintWatch = null;
+        pre.contentEditable = "true";
+      }
+    });
+    watch.observe(pre, { childList: true });
+    pre.__paintWatch = watch;
+  }
+
   /** Shows a file over the browser hole — syntax-highlighted text, or an image
    *  drawn full size. The webview has to go away while this is up: it is drawn
    *  above the page and would sit on top of it. */
   const showPreview = async (path, name) => {
     const panel = panels.get("browser");
     if (!panel?.preview) return;
-    await panel.settlePreviewEdit?.();
+    if ((await panel.settlePreviewEdit?.()) === false) return;
     if (!visible("browser")) {
       const slot = slotOf("browser");
       if (slot) layout.hidden[slot] = false;
@@ -945,7 +1153,7 @@
         codeEl.hidden = false;
         gutter.textContent = "";
         pre.textContent = String(err);
-        say(String(err));
+        sayError(err);
       }
       return;
     }
@@ -964,14 +1172,13 @@
       if (panel.previewPath !== path) return;
       const lines = text.split("\n");
       gutter.textContent = lines.map((_, i) => i + 1).join("\n");
-      pre.innerHTML = window.wintHighlight ? window.wintHighlight.html(text, name) : esc(text);
       panel.previewOriginal = text;
-      pre.contentEditable = "true";
+      paintPreview(pre, text, name);
       if (!panel.previewChange) say(`Showing ${name}`);
     } catch (err) {
       gutter.textContent = "";
       pre.textContent = String(err);
-      say(String(err));
+      sayError(err);
     }
   };
 
@@ -1062,7 +1269,7 @@
     } catch (err) {
       if (panel.previewPath !== path) return;
       diffEl.innerHTML = `<div class="ws-diff-note">${icon("error")}${esc(String(err))}</div>`;
-      say(String(err));
+      sayError(err);
     }
   }
 
@@ -1226,7 +1433,7 @@
       if (!depth) say(`${rows.length} item${rows.length === 1 ? "" : "s"} in ${projectName}`);
     } catch (err) {
       host.innerHTML = `<div class="ws-tree-note">${esc(String(err))}</div>`;
-      say(String(err));
+      sayError(err);
     }
   }
 
@@ -1411,7 +1618,7 @@
     } catch (err) {
       panel.state.innerHTML = `<p class="ws-git-line">${esc(String(err))}</p>`;
       renderUnpushed(panel, []);
-      say(String(err));
+      sayError(err);
     } finally {
       gitLoading = false;
     }
@@ -1518,7 +1725,7 @@
       setTimeout(() => loadGithubJobs(panel), 1500);
     } catch (err) {
       gitNote(panel, `The workflow could not be started.\n\n${String(err)}`);
-      say(String(err));
+      sayError(err);
     } finally { panel.dispatching = false; }
   }
 
@@ -1642,14 +1849,21 @@
     try {
       const result = await busy(label, () => invoke("git_action", { request: { path: projectPath, action, value: "", amend: false } }));
       ok = result.ok;
-      say(result.ok ? result.output?.trim().split("\n").pop() || "Done" : String(result.output));
+      say(result.ok ? result.output?.trim().split("\n").pop() || "Done" : String(result.output), !result.ok);
       if (!result.ok) gitNote(panel, result.output || `${label} failed.`);
     } catch (err) {
-      say(String(err));
+      sayError(err);
       gitNote(panel, String(err));
+    } finally {
+      // The buttons were locked for the length of the action; whatever the
+      // refresh afterwards does, they are handed back, or one failed status
+      // read would leave Save & upload greyed out until the window closed.
+      try {
+        await loadGit(panel, { settling: true });
+      } finally {
+        setGitOperation(panel, false, ok ? `${label} complete` : `${label} failed`, action);
+      }
     }
-    await loadGit(panel, { settling: true });
-    setGitOperation(panel, false, ok ? `${label} complete` : `${label} failed`, action);
   }
 
   /** Shows the work in the button that started it - spinner and what it is
@@ -1677,7 +1891,7 @@
     // The status bar says how it went; the panel already shows the result
     // (the saved list, the Upload button, or a note when it failed).
     panel.operation.hidden = true;
-    if (!working && text) say(text);
+    if (!working && text) say(text, / failed$/.test(text));
   }
 
   /** The label of the button doing the work, updated in place as it goes. */
@@ -1712,11 +1926,16 @@
     } catch (err) {
       gitNote(panel, String(err));
     }
-    setGitProgress(panel, "save", "Checking");
-    await loadGit(panel, { settling: true });
-    setGitOperation(panel, false, ok
-      ? "Saved on this computer. Not uploaded yet — press Upload when you're ready."
-      : "Save failed", "save");
+    // Handed back in `finally`, as gitAct does: the refresh is one more
+    // backend call, and the buttons must not stay locked behind it.
+    try {
+      setGitProgress(panel, "save", "Checking");
+      await loadGit(panel, { settling: true });
+    } finally {
+      setGitOperation(panel, false, ok
+        ? "Saved on this computer. Not uploaded yet — press Upload when you're ready."
+        : "Save failed", "save");
+    }
   }
 
   // Editors and agents change this folder without going through the workspace.
@@ -1804,7 +2023,7 @@
         await busy("Starting the terminal", () => loadScript("terminals.js"));
       } catch (err) {
         body.innerHTML = `<div class="ws-term-error">${esc(String(err))}</div>`;
-        say(String(err));
+        sayError(err);
       }
     },
     resized() { window.wintTermDock?.fit(); },
@@ -2918,7 +3137,7 @@
         launch = await invoke(spec.terminalCmd, { session: tab.session || null, login, model: tab.model || null });
       }
     } catch (err) {
-      return say(String(err));
+      return sayError(err);
     }
 
     showAgentOverlay(tab);
@@ -2961,7 +3180,7 @@
       say(`${spec.label} is open in a terminal`);
     } catch (err) {
       agentOverlay.host.innerHTML = `<div class="ws-term-error">${esc(String(err))}</div>`;
-      say(String(err));
+      sayError(err);
     }
   }
 
@@ -3041,7 +3260,7 @@
       await busy(`Installing ${spec.label}`, () => invoke(spec.installCmd, args));
     } catch (err) {
       if (pre) pre.textContent += `\n${err}`;
-      say(String(err));
+      sayError(err);
     }
   }
 
@@ -3084,7 +3303,7 @@
       say(`Attached ${saved.name}`);
     } catch (err) {
       tab.attachments = tab.attachments.filter((a) => a !== pending);
-      say(String(err));
+      sayError(err);
     }
     renderAttachments(tab);
   }
@@ -3097,7 +3316,7 @@
         if (!tab.attachments.some((a) => a.path === vetted.path)) tab.attachments.push(vetted);
         say(`Attached ${vetted.name}`);
       } catch (err) {
-        say(String(err));
+        sayError(err);
       }
       renderAttachments(tab);
     }
@@ -3228,7 +3447,7 @@
       tab.turns.push({ role: "error", text: String(err) });
       renderAgentTab(panel, tab);
       renderAgentTabs(panel);
-      say(String(err));
+      sayError(err);
     }
   }
 
@@ -3607,7 +3826,7 @@
       const copyCode = e.target.closest("[data-copy-code]");
       if (copyCode) {
         const code = copyCode.closest(".ws-code")?.querySelector("code")?.textContent || "";
-        window.wintCopy.copy(code, copyCode, "Code copied").catch(() => say("Could not copy the code"));
+        window.wintCopy.copy(code, copyCode, "Code copied").catch(() => sayError("Could not copy the code"));
         return;
       }
       const debugAction = e.target.closest("[data-debug]")?.dataset.debug;
@@ -3615,7 +3834,7 @@
       if (debugAction === "copy") {
         navigator.clipboard.writeText(debugText(tab)).then(
           () => say("The raw stream is on the clipboard"),
-          () => say("Could not copy the raw stream"),
+          () => sayError("Could not copy the raw stream"),
         );
         return;
       }
@@ -4091,7 +4310,7 @@
     }
     if (!payload.done) return;
     panel.installing.delete(tab.kind);
-    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`);
+    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`, !payload.ok);
     if (payload.ok) checkAgent(panel, tab, { force: true }).catch(() => {});
   }).catch(() => {});
 
@@ -4306,7 +4525,7 @@
       tab.receipt = turnReceipt(msg);
       renderAgentTab(panel, tab);
       renderAgentTabs(panel);
-      say(msg.is_error ? "Claude reported a problem" : "Claude answered");
+      say(msg.is_error ? "Claude reported a problem" : "Claude answered", Boolean(msg.is_error));
     }
   }).catch(() => {});
 
@@ -4350,7 +4569,7 @@
     }
     if (!payload.done) return;
     panel.installing.delete(tab.kind);
-    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`);
+    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`, !payload.ok);
     if (payload.ok) checkAgent(panel, tab, { force: true }).catch(() => {});
   }).catch(() => {});
 
@@ -4479,7 +4698,7 @@
     }
     if (!payload.done) return;
     panel.installing.delete(tab.kind);
-    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`);
+    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`, !payload.ok);
     if (payload.ok) checkAgent(panel, tab, { force: true }).catch(() => {});
   }).catch(() => {});
 
@@ -4539,7 +4758,7 @@
     }
     if (!payload.done) return;
     panel.installing.delete(tab.kind);
-    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`);
+    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`, !payload.ok);
     if (payload.ok) checkAgent(panel, tab, { force: true }).catch(() => {});
   }).catch(() => {});
 
@@ -4642,7 +4861,7 @@
     }
     if (!payload.done) return;
     panel.installing.delete(tab.kind);
-    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`);
+    say(payload.ok ? `${AGENTS[tab.kind].product} installed` : `The ${AGENTS[tab.kind].label} install did not finish`, !payload.ok);
     if (payload.ok) checkAgent(panel, tab, { force: true }).catch(() => {});
   }).catch(() => {});
 
@@ -4740,7 +4959,7 @@
       tab.streaming = null;
       endAgentTurn(tab);
       saveAgentTabs(panel);
-      say(payload.error ? "Local Qwen reported a problem" : "Local Qwen answered");
+      say(payload.error ? "Local Qwen reported a problem" : "Local Qwen answered", Boolean(payload.error));
     }
     renderAgentTab(panel, tab);
     renderAgentTabs(panel);
@@ -4781,7 +5000,7 @@
     if (pre) pre.textContent = payload.error || payload.detail || `${payload.phase || "Downloading"} ${payload.downloaded || 0} / ${payload.total || 0}`;
     if (!payload.done || !panel || !tab) return;
     panel.installing.delete("qwen");
-    if (payload.error) say(payload.error);
+    if (payload.error) sayError(payload.error);
     else checkAgent(panel, tab, { force: true }).catch(() => {});
   }).catch(() => {});
 
@@ -4831,26 +5050,35 @@
     if (!portOffer) return;
     const { port, id } = portOffer;
     const button = portOffer.el.querySelector('[data-port-offer="kill"]');
+    if (button.disabled) return;
     button.disabled = true;
-    portOfferStatus(`Looking for what is holding ${port}…`);
-    const holder = await holderOfPort(port);
-    if (!holder) {
-      portOfferStatus(`Nothing is listening on ${port} any more.`, true);
-      button.disabled = false;
-      return;
-    }
-    portOfferStatus(`Stopping ${portHolderName(holder)} (PID ${holder.pid})…`);
+    // The button is handed back on every way out of here except the one that
+    // goes on to run the command again, which closes the card itself. It used
+    // to be re-enabled by hand on each early return, and anything that threw
+    // in between left it greyed out for good.
+    let release = true;
     try {
-      await invoke("port_kill", {
-        pid: holder.pid,
-        expectedExecutable: holder.executablePath || "",
-        expectedProcess: holder.process || "",
-        tree: true,
-      });
-    } catch (err) {
-      portOfferStatus(`Could not stop PID ${holder.pid}: ${String(err)}`, true);
-      button.disabled = false;
-      return;
+      portOfferStatus(`Looking for what is holding ${port}…`);
+      const holder = await busy(`Looking for what is holding port ${port}`, () => holderOfPort(port));
+      if (!holder) {
+        portOfferStatus(`Nothing is listening on ${port} any more.`, true);
+        return;
+      }
+      portOfferStatus(`Stopping ${portHolderName(holder)} (PID ${holder.pid})…`);
+      try {
+        await busy(`Stopping PID ${holder.pid}`, () => invoke("port_kill", {
+          pid: holder.pid,
+          expectedExecutable: holder.executablePath || "",
+          expectedProcess: holder.process || "",
+          tree: true,
+        }));
+      } catch (err) {
+        portOfferStatus(`Could not stop PID ${holder.pid}: ${String(err)}`, true);
+        return;
+      }
+      release = false;
+    } finally {
+      if (release && button.isConnected) button.disabled = false;
     }
     if (!window.wintTermDock?.writeTo(id, "\x03")) {
       portOfferStatus(`Freed ${port}, but that terminal has gone - start the command again yourself.`, true);
@@ -4948,7 +5176,7 @@
     const dock = window.wintTermDock;
     if (!dock?.has(payload.id)) return;
     goTo(payload.url, `${dock.label(payload.id)} is serving ${payload.url}`);
-  }).catch((err) => say(`Cannot watch the terminals for a dev server: ${err}`));
+  }).catch((err) => sayError(`Cannot watch the terminals for a dev server: ${err}`));
 
   window.wintTrackPageView?.("/workspace");
 })().catch((err) => {

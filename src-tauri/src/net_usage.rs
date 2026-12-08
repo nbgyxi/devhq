@@ -99,9 +99,7 @@ fn previous() -> &'static Mutex<Option<(Instant, HashMap<u32, Io>)>> {
 
 /// Forgets the last sample, so the next reading covers a fresh interval.
 pub fn reset() {
-    if let Ok(mut slot) = previous().lock() {
-        *slot = None;
-    }
+    *previous().lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /* ----------------------------------------------------------- the socket table */
@@ -396,7 +394,7 @@ pub fn report() -> UsageReport {
     let now = Instant::now();
     let mut current: HashMap<u32, Io> = HashMap::new();
     let mut weights: HashMap<u32, (f64, f64)> = HashMap::new();
-    let mut slot = previous().lock().ok();
+    let mut slot = Some(previous().lock().unwrap_or_else(|e| e.into_inner()));
     let before = slot.as_ref().and_then(|slot| slot.as_ref());
     let seconds = before
         .map(|(at, _)| now.duration_since(*at).as_secs_f64())
@@ -596,18 +594,23 @@ pub async fn net_app_usage_reset() {
 /// process, and no elevation for WinT itself.
 #[tauri::command]
 pub async fn net_app_usage_measure(app: tauri::AppHandle) -> Result<String, String> {
-    if crate::dns::is_elevated() {
-        return Ok(
-            "WinT is already an administrator, so the per-app numbers are measured directly."
-                .into(),
-        );
-    }
-    if helper_sample().is_some() {
-        return Ok("Measured numbers are already arriving.".into());
-    }
-    crate::off_thread(move || start_helper(&app))
-        .await
-        .unwrap_or_else(|| Err("The helper could not be started.".into()))
+    // All of it on the blocking pool, the check for a running helper included:
+    // that check reads the helper's sample file, and a file read inline in an
+    // async command holds a tokio worker for as long as the disk takes.
+    crate::off_thread(move || {
+        if crate::dns::is_elevated() {
+            return Ok(
+                "WinT is already an administrator, so the per-app numbers are measured directly."
+                    .into(),
+            );
+        }
+        if helper_sample().is_some() {
+            return Ok("Measured numbers are already arriving.".into());
+        }
+        start_helper(&app)
+    })
+    .await
+    .unwrap_or_else(|| Err("The helper could not be started.".into()))
 }
 
 /// Stops the helper, whether or not this session started it.
@@ -759,9 +762,7 @@ mod estats {
             }
         }
 
-        let Ok(mut slot) = last().lock() else {
-            return Vec::new();
-        };
+        let mut slot = last().lock().unwrap_or_else(|e| e.into_inner());
         let rates = match slot.as_ref() {
             Some((at, before)) => {
                 let seconds = now.duration_since(*at).as_secs_f64();

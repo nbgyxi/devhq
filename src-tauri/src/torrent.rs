@@ -272,32 +272,70 @@ fn contain_helper(child: &Child) -> Result<KillJob, String> {
 /// the write would wait for room in the buffer. Were that write done while
 /// holding the `Engine` lock, a wedged helper would take the status reads, the
 /// snapshot emitter and the watchdog down with it — the very things whose job
-/// is to notice and report the wedge. Kept apart, a stuck write delays only
-/// the next command, and the watchdog still runs, still says "not responding",
-/// and still restarts the helper, which is what frees the write.
-fn pipe() -> &'static Mutex<Option<ChildStdin>> {
-    static PIPE: OnceLock<Mutex<Option<ChildStdin>>> = OnceLock::new();
+/// is to notice and report the wedge.
+///
+/// Holding even this lock across a write turned out to be one lock too many.
+/// A write stuck on a full buffer kept it, and the next thing to want it was
+/// `stop_inner` - the restart that was supposed to free the write - which
+/// then waited on the lock before it ever reached the kill, taking the
+/// watchdog, a Restart click or the app's exit down with it. And killing the
+/// helper does not always free the write anyway: every other child this app
+/// spawns inherits a handle to the read end and holds it open. So the pipe
+/// itself now belongs to a writer thread (`spawn_writer`), and what sits
+/// behind this lock is only the queue to it, which never blocks: the lock is
+/// held for the length of a `send`, whatever state the helper is in. A write
+/// that never finishes now strands that one writer thread, and nothing else.
+fn pipe() -> &'static Mutex<Option<Sender<String>>> {
+    static PIPE: OnceLock<Mutex<Option<Sender<String>>>> = OnceLock::new();
     PIPE.get_or_init(|| Mutex::new(None))
 }
 
-/// Puts one line into the helper. The lock is only ever held for the length of
-/// a write, so commands cannot interleave halfway through a line.
-fn send_line(line: &str) -> Result<(), String> {
-    let mut pipe = pipe()
-        .lock()
-        .map_err(|_| "The torrent engine's pipe could not be used.".to_string())?;
-    let stdin = pipe
-        .as_mut()
-        .ok_or_else(|| "The torrent engine is not running.".to_string())?;
-    writeln!(stdin, "{line}")
-        .and_then(|_| stdin.flush())
-        .map_err(|e| {
-            // The reader at the other end is gone. Telling the caller is not
-            // enough: without this the engine sits broken until someone
-            // presses Restart, because nothing else notices a failed write.
-            PIPE_BROKEN.store(true, Ordering::SeqCst);
-            format!("The torrent engine stopped listening: {e}")
+/// The thread that owns one helper's stdin and writes its lines, in order, so
+/// commands still cannot interleave halfway through a line. It ends when the
+/// queue is closed - `stop_inner` taking the sender, which also drops stdin
+/// and so gives the helper its other cue to go - or when a write fails.
+///
+/// A failed write is reported through `PIPE_BROKEN` only while this writer's
+/// helper is still the live one: a helper `stop_inner` has already taken down
+/// failing the courtesy `shutdown` line is that function working, not a fault
+/// for the watchdog to act on.
+fn spawn_writer(stdin: ChildStdin, generation: u64) -> Option<Sender<String>> {
+    let (sender, receiver) = channel::<String>();
+    std::thread::Builder::new()
+        .name("torrent-writer".into())
+        .spawn(move || {
+            let mut stdin = stdin;
+            for line in receiver {
+                let written = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+                if written.is_err() {
+                    let live = engine()
+                        .lock()
+                        .map(|engine| engine.generation == generation && engine.running.is_some())
+                        .unwrap_or(false);
+                    if live {
+                        // The reader at the other end is gone. Without this
+                        // the engine sits broken until someone presses
+                        // Restart, because nothing else notices a failed write.
+                        PIPE_BROKEN.store(true, Ordering::SeqCst);
+                    }
+                    return;
+                }
+            }
         })
+        .ok()?;
+    Some(sender)
+}
+
+/// Puts one line into the helper's queue. Never blocks: see `pipe`. An error
+/// means there is no helper, or its writer has already found the pipe broken.
+fn send_line(line: &str) -> Result<(), String> {
+    let pipe = pipe().lock().unwrap_or_else(|e| e.into_inner());
+    let queue = pipe
+        .as_ref()
+        .ok_or_else(|| "The torrent engine is not running.".to_string())?;
+    queue
+        .send(line.to_string())
+        .map_err(|_| "The torrent engine stopped listening.".to_string())
 }
 
 #[derive(Default)]
@@ -700,9 +738,12 @@ fn start_inner() -> EngineStatus {
         };
         engine.generation += 1;
         let generation = engine.generation;
-        if let Ok(mut pipe) = pipe().lock() {
-            *pipe = Some(stdin);
-        }
+        let Some(queue) = spawn_writer(stdin, generation) else {
+            drop(engine);
+            let _ = child.kill();
+            return set_failed("The torrent engine started without a pipe to talk over.");
+        };
+        *pipe().lock().unwrap_or_else(|e| e.into_inner()) = Some(queue);
         engine.running = Some(Running {
             child,
             pid,
@@ -791,25 +832,28 @@ fn set_failed(message: &str) -> EngineStatus {
 /// Take the helper down. `shutdown` first so it can write its state out; the
 /// handle is killed if it does not go.
 fn stop_inner(reason: &str) {
-    let mut running = match engine().lock() {
-        Ok(mut engine) => {
-            engine.state = match reason {
-                "restarting" => "starting".into(),
-                // The supervisor has given up. Saying "starting" here would
-                // overwrite that and promise a restart nothing will perform.
-                "failed" => "failed".into(),
-                _ => "stopped".into(),
-            };
-            engine.running.take()
-        }
-        Err(_) => None,
+    // Taken even from a poisoned lock: a panic elsewhere must not leave a
+    // helper running that nothing will ever stop - least of all at exit.
+    let mut running = {
+        let mut engine = engine().lock().unwrap_or_else(|e| e.into_inner());
+        engine.state = match reason {
+            "restarting" => "starting".into(),
+            // The supervisor has given up. Saying "starting" here would
+            // overwrite that and promise a restart nothing will perform.
+            "failed" => "failed".into(),
+            _ => "stopped".into(),
+        };
+        engine.running.take()
     };
     if let Some(running) = running.as_mut() {
-        let _ = send_line(&json!({ "id": 0, "op": "shutdown", "arg": {} }).to_string());
-        // Dropping the pipe closes the helper's stdin, which is its other cue
-        // to go, and releases the handle before the process is killed.
-        if let Ok(mut pipe) = pipe().lock() {
-            *pipe = None;
+        // The queue is taken out and the `shutdown` line handed to the writer
+        // on its way out. Neither step can block - see `pipe` - so a helper
+        // that has stopped reading its stdin costs this nothing but the
+        // courtesy line going unread. Dropping the queue ends the writer,
+        // which closes the helper's stdin, its other cue to go.
+        let queue = pipe().lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(queue) = queue {
+            let _ = queue.send(json!({ "id": 0, "op": "shutdown", "arg": {} }).to_string());
         }
         // A moment to let it land, then the handle goes regardless. Waiting on
         // a process that may be mid-hash-check is exactly what this module
@@ -830,14 +874,13 @@ fn stop_inner(reason: &str) {
             }
         }
     }
-    // Closing the pipe ourselves fails the shutdown write above. That is this
-    // function working, not a fault for the watchdog to act on.
+    // A write that failed just before the stop - the helper already on its
+    // way down - may have flagged the pipe. That was about the helper taken
+    // down above, not a fault for the watchdog to act on now.
     PIPE_BROKEN.store(false, Ordering::SeqCst);
     // Everything still waiting is never going to be answered now.
-    if let Ok(mut pending) = pending().lock() {
-        for (_, tx) in pending.drain() {
-            let _ = tx.send(Err("The torrent engine was restarted.".into()));
-        }
+    for (_, tx) in pending().lock().unwrap_or_else(|e| e.into_inner()).drain() {
+        let _ = tx.send(Err("The torrent engine was restarted.".into()));
     }
 }
 
@@ -1612,7 +1655,13 @@ pub async fn torrent_stop() -> EngineStatus {
         status
     })
     .await
-    .unwrap_or_else(|_| self::status())
+    // A cheap answer, not `status()`: this only runs if the stop itself
+    // panicked, and reading the status takes the engine lock again - here, on
+    // a tokio worker, after whatever just went wrong while holding it.
+    .unwrap_or_else(|_| EngineStatus {
+        message: Some("Stopping the torrent engine went wrong. Restart it to carry on.".into()),
+        ..Default::default()
+    })
 }
 
 /// Put it down and bring it back. What the "restart the engine?" button calls.

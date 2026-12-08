@@ -161,10 +161,16 @@
     }
     const place = event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : "";
     report("error", event.error ? describe(event.error) : String(event.message), place);
+    showScriptFault("error", event.error || String(event.message), place);
   }, true);
 
   window.addEventListener("unhandledrejection", (event) => {
     report("unhandled rejection", describe(event.reason));
+    // A rejected `invoke` arrives as a plain string: a command that said no,
+    // which the page was free not to care about. An Error is code that threw
+    // inside an async function and nobody caught it - a bug, the same as an
+    // uncaught throw, and shown the same way.
+    if (event.reason instanceof Error) showScriptFault("unhandled rejection", event.reason);
   });
 
   // The page's pulse. The native watchdog can only see the thread that draws
@@ -204,11 +210,248 @@
     window.__TAURI__?.core?.invoke?.("page_pulse", { page: where(), visible: false, busiestMs: 0, busyMs: 0 }).catch(() => {});
   });
 
+  // The fault dialog.
+  //
+  // WinT is not allowed to crash, and it is not allowed to go wrong quietly
+  // either: a list that came back empty because the code behind it panicked
+  // looks exactly like a list that is empty. So anything that would have been
+  // a crash or a hang - code that threw and nobody caught, a panic in the
+  // backend, a page that froze and was reloaded, a WinT that had to be
+  // started again - is said out loud, in a dialog, in the window the user is
+  // looking at, and the app carries on.
+  //
+  // It lives here, in the first script every page loads, because it has to
+  // work in exactly the pages where something has already gone wrong: it
+  // depends on nothing but `styles.css` (and draws even without that), and
+  // each window draws its own, since a child webview sits above the shell's
+  // DOM and a dialog drawn behind it could never be answered.
+  //
+  // Each fault is shown once per window per session, however often it
+  // happens: one bad line in a render throws on every frame, and a dialog
+  // that comes back faster than it can be closed is a hang of its own. The
+  // set survives the reload the dialog itself offers.
+  const SHOWN_KEY = "wint.faults-shown";
+  const FAULT_ICON = "report";
+  const faultQueue = [];
+  let faultOpen = false;
+  const t = (text, values) => window.wintI18n?.t?.(text, values) ?? String(text).replace(/\{(\w+)\}/g, (_, name) => values?.[name] ?? "");
+  const shownBefore = (key) => {
+    try { return JSON.parse(sessionStorage.getItem(SHOWN_KEY) || "[]").includes(key); } catch { return false; }
+  };
+  const rememberShown = (key) => {
+    try {
+      const keys = JSON.parse(sessionStorage.getItem(SHOWN_KEY) || "[]");
+      keys.push(key);
+      sessionStorage.setItem(SHOWN_KEY, JSON.stringify(keys.slice(-200)));
+    } catch {}
+  };
+
+  // `fault`: { title, message, detail, key?, page?, onClose? }. `detail` is
+  // what Copy details and Send report carry: the stack, the place, the time.
+  function showFault(fault) {
+    try {
+      const key = String(fault.key || `${fault.title}|${fault.message}`).slice(0, 300);
+      if (shownBefore(key) || faultQueue.some((queued) => queued.key === key)) return false;
+      faultQueue.push({ ...fault, key });
+      nextFault();
+      return true;
+    } catch { return false; }
+  }
+
+  function nextFault() {
+    if (faultOpen || !faultQueue.length) return;
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", nextFault, { once: true });
+      return;
+    }
+    faultOpen = true;
+    const fault = faultQueue.shift();
+    rememberShown(fault.key);
+    const page = fault.page || where();
+    const when = new Date().toLocaleString();
+    const details = [
+      fault.title,
+      fault.message,
+      "",
+      `${t("Where")}: ${page}`,
+      `${t("When")}: ${when}`,
+      engine() && `${t("Engine")}: ${engine()}`,
+      "",
+      fault.detail || "",
+    ].filter((line) => line !== false && line !== undefined).join("\n").trim();
+
+    const layer = document.createElement("div");
+    layer.className = "confirm-layer fault-layer";
+    // Inline fallbacks for a page whose stylesheet is what failed: the class
+    // rules win when they are there, these keep the dialog usable when not.
+    layer.style.cssText = "position:fixed;inset:0;z-index:2147483646;display:grid;place-items:center;padding:24px;background:rgba(20,20,18,.68)";
+    const card = document.createElement("section");
+    card.className = "confirm-card fault-card";
+    card.setAttribute("role", "alertdialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "wint-fault-title");
+    card.setAttribute("aria-describedby", "wint-fault-message");
+    card.style.cssText = "max-width:560px;font:13px 'Segoe UI',system-ui,sans-serif";
+    card.innerHTML = `
+      <span class="confirm-icon danger" aria-hidden="true"><span class="ms">${FAULT_ICON}</span></span>
+      <div class="confirm-copy">
+        <h2 id="wint-fault-title"></h2>
+        <p id="wint-fault-message"></p>
+        <details class="fault-details"><summary></summary><pre></pre></details>
+        <p class="fault-status" role="status"></p>
+      </div>
+      <div class="confirm-actions">
+        <button class="btn" type="button" data-fault="copy"><span class="ms" aria-hidden="true">content_copy</span><span></span></button>
+        <button class="btn" type="button" data-fault="send"><span class="ms" aria-hidden="true">send</span><span></span></button>
+        <button class="btn" type="button" data-fault="reload"><span class="ms" aria-hidden="true">refresh</span><span></span></button>
+        <button class="btn primary" type="button" data-fault="continue"><span></span></button>
+      </div>`;
+    card.querySelector("h2").textContent = fault.title;
+    card.querySelector("#wint-fault-message").textContent = `${fault.message || ""} ${t("WinT carried on.")}`.trim();
+    card.querySelector("summary").textContent = t("Details");
+    card.querySelector("pre").textContent = details;
+    const label = (name, text) => { card.querySelector(`[data-fault="${name}"] span:last-child`).textContent = t(text); };
+    label("copy", "Copy details");
+    label("send", "Send report");
+    label("reload", "Reload this window");
+    label("continue", "Continue");
+    const status = card.querySelector(".fault-status");
+    layer.append(card);
+    document.body.append(layer);
+
+    const close = () => {
+      document.removeEventListener("keydown", onKey, true);
+      layer.remove();
+      faultOpen = false;
+      try { fault.onClose?.(); } catch {}
+      nextFault();
+    };
+    const onKey = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+
+    card.addEventListener("click", async (event) => {
+      const action = event.target.closest?.("[data-fault]")?.dataset.fault;
+      if (!action) return;
+      if (action === "continue") return close();
+      if (action === "reload") return location.reload();
+      if (action === "copy") {
+        const copied = await copyText(details);
+        status.textContent = copied ? t("Copied.") : t("Could not copy. Select the text under Details instead.");
+        return;
+      }
+      if (action === "send") {
+        const button = event.target.closest("button");
+        const invoke = window.__TAURI__?.core?.invoke;
+        if (!invoke) {
+          status.textContent = t("Could not send: this window cannot reach WinT.");
+          return;
+        }
+        button.disabled = true;
+        status.textContent = t("Sending…");
+        try {
+          await invoke("fault_report", { title: fault.title, detail: details, page, environment: engine() });
+          status.textContent = t("Sent. Thank you.");
+        } catch (error) {
+          button.disabled = false;
+          status.textContent = t("Could not send: {error}", { error: String(error) });
+        }
+      }
+    });
+    card.querySelector('[data-fault="continue"]').focus();
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // The async clipboard wants a focused document; the old way does not.
+      try {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.cssText = "position:fixed;opacity:0";
+        document.body.append(area);
+        area.select();
+        const done = document.execCommand("copy");
+        area.remove();
+        return done;
+      } catch { return false; }
+    }
+  }
+
+  // Code on this page that threw and nobody caught.
+  function showScriptFault(kind, error, place) {
+    const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    showFault({
+      key: `script|${message}`,
+      title: t("Something went wrong in this window"),
+      message: t("A part of this window hit an error and may not have finished what it was doing."),
+      detail: `${kind}: ${error instanceof Error ? (error.stack || message) : message}${place ? `\n    at ${place}` : ""}`,
+    });
+  }
+
+  // Faults the backend holds: a panic in its work, a page it had to reload, a
+  // restart after a crash or a hang. It keeps them until a window claims
+  // them, so one that happens while no page is listening - before the shell
+  // has loaded, or in the page being reloaded - is still shown once one is.
+  // A fault aimed at this page is taken at once. One aimed at nobody goes to
+  // the window the user is in: the focused page first, then any visible tool,
+  // and the shell last, so it is never drawn behind a tool's webview.
+  const isShell = () => where() === "index";
+  const claimPending = async () => {
+    const invoke = window.__TAURI__?.core?.invoke;
+    if (!invoke) return;
+    let pending = [];
+    try { pending = await invoke("faults_pending"); } catch { return; }
+    for (const fault of pending || []) {
+      const delay = fault.targeted || (document.hasFocus() && !document.hidden) ? 0 : isShell() ? 1500 : 600;
+      setTimeout(async () => {
+        if (!fault.targeted && !isShell() && document.hidden) return;
+        let claimed = null;
+        try { claimed = await invoke("fault_claim", { id: fault.id }); } catch { return; }
+        if (!claimed) return;
+        showFault({
+          key: `backend|${claimed.id}`,
+          title: claimed.title,
+          message: claimed.message,
+          detail: `${claimed.detail || ""}\n\n${t("At")}: ${claimed.at || ""}`.trim(),
+          page: claimed.page || "backend",
+        });
+      }, delay);
+    }
+  };
+  const listenForFaults = () => {
+    const listen = window.__TAURI__?.event?.listen;
+    if (!listen) return;
+    listen("app:fault", () => { claimPending(); }).catch(() => {});
+    claimPending();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", listenForFaults, { once: true });
+  else listenForFaults();
+
   // Explicit reporting, for code that catches its own errors and would
   // otherwise swallow them — `recoverView` in the torrent window being the
   // case this was written for.
   window.wintErrorLog = {
     report(context, error) { report(context, describe(error)); },
+    // For code that caught a fault it cannot recover from by itself: logged,
+    // and shown in the fault dialog. `title` and `message` are what the user
+    // reads; `error` goes under Details.
+    fault(title, message, error) {
+      report("fault", `${title}: ${describe(error ?? message)}`);
+      return showFault({
+        title,
+        message,
+        detail: error === undefined ? "" : describe(error),
+      });
+    },
+    show: showFault,
     // A note is a step, not a fault: it goes to the log and never to the
     // feedback broker, which is what the `note` kind tells the backend.
     note(text) {

@@ -620,6 +620,7 @@
       // as Files, so the strip can count them going rather than sit still
       // through a folder of thousands.
       events.listen("explorer-delete:progress", (event) => {
+        if (st.deleteHeard?.has(event.payload?.token)) st.deleteHeard.set(event.payload.token, Date.now());
         const run = [...st.removals].find((item) => item.token && item.token === event.payload?.token);
         if (!run) return;
         run.progress = event.payload;
@@ -2897,20 +2898,30 @@ Click to open in Explorer` : "";
       // that standing other torrents down is the user's decision rather than
       // something that happens to them.
       return void invoke("torrent_move_preview", { id: row.id, destination })
-        .then((plan) => {
+        .then(async (plan) => {
           const others = plan?.competing || [];
           if (others.length) {
-            const names = others.slice(0, 8).map((other) => `• ${other.name}`).join("\n");
-            const more = others.length > 8 ? `\n…and ${others.length - 8} more` : "";
-            const ok = confirm(
-              `${others.length} other torrent(s) are using these drives:\n\n${names}${more}\n\n` +
-              "A move has to have the drives to itself — anything else reading or writing " +
-              "them makes it many times slower and can make it give up on files it would " +
-              "otherwise have taken.\n\n" +
-              "They will be paused for the length of the move and started again afterwards. " +
-              "Torrents you paused yourself stay paused.\n\nMove it now?",
-            );
-            if (!ok) return void note("");
+            // WinT's own dialog, not the browser's `confirm()`: that one stops
+            // the page - and with it every progress bar in this window - for
+            // as long as it is on screen. The dialog draws its message as one
+            // paragraph, so the names run on in a sentence rather than a list.
+            const names = others.slice(0, 8).map((other) => other.name).join(", ");
+            const more = others.length > 8 ? ` and ${others.length - 8} more` : "";
+            if (!window.wintConfirm) {
+              window.wintErrorLog?.fault("Could not ask first", "The confirmation dialog did not load, so the move was not started.");
+              return void note("");
+            }
+            const ok = await window.wintConfirm({
+              title: `Pause ${others.length} other torrent${others.length === 1 ? "" : "s"} for the move?`,
+              message: `${names}${more} ${others.length === 1 ? "is" : "are"} using these drives. ` +
+                "A move has to have the drives to itself: anything else reading or writing them makes it " +
+                "many times slower and can make it give up on files it would otherwise have taken. " +
+                "They are paused for the length of the move and started again afterwards; torrents you " +
+                "paused yourself stay paused.",
+              confirmLabel: "Pause them and move",
+              icon: "drive_file_move",
+            });
+            if (ok !== true) return void note("");
           }
           note(`Moving ${row.name} to ${plan?.destination || destination}…`);
           return invoke("torrent_move_start", {
@@ -3374,10 +3385,28 @@ Click to open in Explorer` : "";
     }
     const token = `torrent-delete-${Date.now()}-${++st.deleteSeq}`;
     if (run) Object.assign(run, { token, progress: null, paths: paths.length });
+    // A watchdog, as in Files: the answer is the `done` event, and if Rust
+    // never sends it the removal strip would sit at "Deleting" for good.
+    // Progress arrives for every file of a permanent delete, so thirty
+    // seconds of silence means it was lost; a Recycle Bin move is one silent
+    // call per folder, so it is given longer. Past that the wait ends with an
+    // error that says the files may still have gone.
+    const heard = (st.deleteHeard ||= new Map());
+    heard.set(token, Date.now());
+    const limit = recycle ? 180000 : 30000;
+    let watchdog = 0;
     return new Promise((resolve) => {
       st.deleteWaits.set(token, resolve);
+      watchdog = setInterval(() => {
+        if (Date.now() - (heard.get(token) || 0) <= limit) return;
+        st.deleteWaits.delete(token);
+        resolve({ results: [{ error: `No word from the delete for ${limit / 1000} seconds, so WinT stopped waiting. The files may still have gone - check the folder.` }] });
+      }, 1000);
       invoke("explorer_delete_start", { token, items: paths.map((path) => ({ path, recycle })) })
         .catch((error) => { st.deleteWaits.delete(token); resolve({ results: [{ error: String(error) }] }); });
+    }).finally(() => {
+      clearInterval(watchdog);
+      heard.delete(token);
     }).then((outcome) => {
       const errors = (outcome?.results || []).map((result) => result.error).filter(Boolean);
       if (!errors.length) return "";

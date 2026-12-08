@@ -49,7 +49,14 @@ pub async fn workspace_open(
     theme: Option<String>,
 ) -> Result<String, String> {
     let dir = PathBuf::from(&path);
-    if !dir.is_dir() {
+    // Asked on a pool thread: a project can live on a share, and asking a share
+    // that has gone away whether a folder exists takes as long as the network
+    // takes to give up - on an async worker the rest of the app is waiting on.
+    let exists = {
+        let dir = dir.clone();
+        off_thread(move || dir.is_dir()).await.unwrap_or(false)
+    };
+    if !exists {
         return Err("That folder no longer exists.".into());
     }
     let label = window_label(&path);

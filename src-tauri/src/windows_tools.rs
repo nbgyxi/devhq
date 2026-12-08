@@ -93,14 +93,27 @@ fn local_now() -> (u8, u16) {
 fn keep_awake_state() -> &'static std::sync::Mutex<KeepAwakeResult> {
     static STATE: std::sync::OnceLock<std::sync::Mutex<KeepAwakeResult>> =
         std::sync::OnceLock::new();
-    STATE.get_or_init(|| {
-        let mut state = KeepAwakeResult::default();
-        if let Some(saved) = keep_awake_schedule_read() {
-            state.schedule = saved;
-        }
-        std::sync::Mutex::new(state)
-    })
+    // Nothing but the defaults here. This is reached from the main thread -
+    // `keep_awake_status` is a synchronous command, and setup calls it to start
+    // the worker - so the saved hours are read by the worker itself, before it
+    // takes its first request. Reading them here meant the main thread either
+    // did the disk read or, if the worker got there first, sat inside
+    // `get_or_init` until the worker's read was done.
+    STATE.get_or_init(|| std::sync::Mutex::new(KeepAwakeResult::default()))
 }
+
+/// The state, whoever last held it. A panic part-way through a tick must not
+/// turn every later status read into an empty page and every later request
+/// into an error: the fields are plain values, each always valid on its own.
+fn keep_awake_lock() -> std::sync::MutexGuard<'static, KeepAwakeResult> {
+    keep_awake_state().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How long a request waits for the worker. It answers between two half-second
+/// ticks and does nothing slow while it holds a request, so this only ever runs
+/// out if the worker is wedged - and then the tool is told so rather than
+/// waiting for good.
+const KEEP_AWAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn keep_awake_schedule_file() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|root| {
@@ -280,21 +293,31 @@ fn keep_awake_worker() -> &'static std::sync::mpsc::Sender<KeepAwakeMsg> {
         std::sync::OnceLock::new();
     WORKER.get_or_init(|| {
         let (tx, rx) = channel::<KeepAwakeMsg>();
-        std::thread::spawn(move || {
-            keep_awake_tick();
-            loop {
-                match rx.recv_timeout(std::time::Duration::from_millis(500)) {
-                    Ok(KeepAwakeMsg::Set(wish, reply)) => {
-                        let _ = reply.send(keep_awake_engage(&wish));
-                    }
-                    Ok(KeepAwakeMsg::Schedule(schedule, reply)) => {
-                        let _ = reply.send(keep_awake_store_schedule(*schedule));
-                    }
-                    Err(RecvTimeoutError::Timeout) => keep_awake_tick(),
-                    Err(RecvTimeoutError::Disconnected) => break,
+        // A thread that cannot be started leaves the receiver dropped, so every
+        // request then fails at once with "stopped" instead of panicking here.
+        let _ = std::thread::Builder::new()
+            .name("wint-keep-awake".into())
+            .spawn(move || {
+                // The saved hours, read here rather than wherever the state was
+                // first touched - see `keep_awake_state`. Requests queue in the
+                // channel meanwhile, so none can be overwritten by the read.
+                if let Some(saved) = keep_awake_schedule_read() {
+                    keep_awake_lock().schedule = saved;
                 }
-            }
-        });
+                keep_awake_tick();
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                        Ok(KeepAwakeMsg::Set(wish, reply)) => {
+                            let _ = reply.send(keep_awake_engage(&wish));
+                        }
+                        Ok(KeepAwakeMsg::Schedule(schedule, reply)) => {
+                            let _ = reply.send(keep_awake_store_schedule(*schedule));
+                        }
+                        Err(RecvTimeoutError::Timeout) => keep_awake_tick(),
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
         tx
     })
 }
@@ -304,9 +327,7 @@ fn keep_awake_engage(wish: &KeepAwakeWish) -> Result<KeepAwakeResult, String> {
     let active = wish.system || wish.display || wish.away_mode;
     let now = now_ms();
     let (day, minute) = local_now();
-    let mut state = keep_awake_state()
-        .lock()
-        .map_err(|_| "The keep-awake state is unavailable.".to_string())?;
+    let mut state = keep_awake_lock();
     let was = state.active;
     state.active = active;
     state.flags = flags;
@@ -368,10 +389,8 @@ fn keep_awake_engage(wish: &KeepAwakeWish) -> Result<KeepAwakeResult, String> {
 }
 
 fn keep_awake_store_schedule(schedule: KeepAwakeSchedule) -> Result<KeepAwakeResult, String> {
-    {
-        let mut state = keep_awake_state()
-            .lock()
-            .map_err(|_| "The keep-awake state is unavailable.".to_string())?;
+    let saved = {
+        let mut state = keep_awake_lock();
         let mut schedule = schedule;
         schedule.days.retain(|day| *day < 7);
         schedule.days.sort_unstable();
@@ -394,8 +413,11 @@ fn keep_awake_store_schedule(schedule: KeepAwakeSchedule) -> Result<KeepAwakeRes
         state.snoozed = false;
         state.schedule = schedule;
         keep_awake_log(&mut state, "muted", "Schedule saved", detail);
-        keep_awake_schedule_write(&state.schedule);
-    }
+        state.schedule.clone()
+    };
+    // Written after the lock is let go: the status read takes the same lock on
+    // the main thread, and must never wait on a disk write to get it.
+    keep_awake_schedule_write(&saved);
     // Take effect on the spot rather than at the next tick, so switching the
     // schedule on inside its own hours does what it looks like it does.
     keep_awake_tick();
@@ -424,9 +446,7 @@ fn keep_awake_day_names(days: &[u8]) -> String {
 fn keep_awake_tick() {
     keep_awake_schedule_tick();
     let now = now_ms();
-    let Ok(mut state) = keep_awake_state().lock() else {
-        return;
-    };
+    let mut state = keep_awake_lock();
     if !state.active {
         return;
     }
@@ -464,9 +484,7 @@ fn keep_awake_tick() {
     }
     drop(state);
     let sent = keep_awake_nudge();
-    let Ok(mut state) = keep_awake_state().lock() else {
-        return;
-    };
+    let mut state = keep_awake_lock();
     state.last_nudge = now_ms();
     if sent {
         state.nudges += 1;
@@ -487,9 +505,7 @@ fn keep_awake_schedule_tick() {
     let (day, minute) = local_now();
     let wanted: Option<KeepAwakeWish>;
     {
-        let Ok(mut state) = keep_awake_state().lock() else {
-            return;
-        };
+        let mut state = keep_awake_lock();
         let due = keep_awake_scheduled_now(&state.schedule, day, minute);
         if !due {
             state.snoozed = false;
@@ -539,10 +555,26 @@ fn keep_awake_schedule_tick() {
 }
 
 fn keep_awake_snapshot() -> KeepAwakeResult {
-    keep_awake_state()
-        .lock()
-        .map(|state| state.clone())
-        .unwrap_or_default()
+    keep_awake_lock().clone()
+}
+
+/// The worker's answer to one request, or an error the tool can show once
+/// `KEEP_AWAKE_WAIT` is up. A late answer is simply dropped; the change it
+/// describes still happens and the next status read draws it.
+fn keep_awake_answer(
+    answer: std::sync::mpsc::Receiver<Result<KeepAwakeResult, String>>,
+) -> Result<KeepAwakeResult, String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    match answer.recv_timeout(KEEP_AWAKE_WAIT) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(
+            "Keep Awake did not answer in time. The change may still take effect - check the status in a moment."
+                .to_string(),
+        ),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err("The keep-awake worker did not respond.".to_string())
+        }
+    }
 }
 
 fn keep_awake_ask(message: KeepAwakeMsg) -> Result<(), String> {
@@ -577,9 +609,7 @@ pub fn keep_awake_set(
         }),
         reply,
     ))?;
-    answer
-        .recv()
-        .map_err(|_| "The keep-awake worker did not respond.".to_string())?
+    keep_awake_answer(answer)
 }
 
 /// Write down the hours to hold, and act on them at once. Saved next to WinT's
@@ -588,14 +618,17 @@ pub fn keep_awake_set(
 pub fn keep_awake_schedule_set(schedule: KeepAwakeSchedule) -> Result<KeepAwakeResult, String> {
     let (reply, answer) = std::sync::mpsc::channel();
     keep_awake_ask(KeepAwakeMsg::Schedule(Box::new(schedule), reply))?;
-    answer
-        .recv()
-        .map_err(|_| "The keep-awake worker did not respond.".to_string())?
+    keep_awake_answer(answer)
 }
 
 /// What the hold looks like right now. The tool asks on open and once a second
 /// while it is on screen, so a hold started somewhere else - another window,
 /// the schedule, the CLI, a preset that has since timed out - draws correctly.
+///
+/// Safe on the main thread, where the command runs: starting the worker only
+/// spawns it, and the snapshot takes a lock that is only ever held for
+/// in-memory work - never across a disk write, a read or a wait. Until the
+/// worker has read the saved hours this shows the default schedule.
 pub fn keep_awake_status() -> KeepAwakeResult {
     keep_awake_worker();
     keep_awake_snapshot()
@@ -853,7 +886,27 @@ fn ps(script: &str, env: &[(&str, &str)]) -> Result<Output, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command.output().map_err(|e| e.to_string())
+    bounded_output(command, TOOL_LIMIT)
+}
+
+/// The longest any one of these tools' helper programs may run. The slowest
+/// legitimate one is a repair script, and the elevated reset already gives
+/// itself the same three minutes; past that the program is stuck, not busy.
+const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// `Command::output`, killed once `limit` is up. A bare `.output()` waited for
+/// as long as the program ran: a `Get-WinEvent` against a struggling event log
+/// or a `reg.exe` stuck on a key another process holds left the tool's promise
+/// pending, and its spinner turning, for good.
+fn bounded_output(command: Command, limit: std::time::Duration) -> Result<Output, String> {
+    let ran = crate::term::output_within(command, limit).map_err(|e| e.to_string())?;
+    if ran.timed_out {
+        return Err(format!(
+            "It did not finish within {} seconds and was stopped.",
+            limit.as_secs()
+        ));
+    }
+    Ok(ran.output)
 }
 
 fn output_result(output: Result<Output, String>) -> ToolResult {
@@ -992,7 +1045,7 @@ pub fn registry_change(change: RegistryChange) -> ToolResult {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        return output_result(command.output().map_err(|e| e.to_string()));
+        return output_result(bounded_output(command, std::time::Duration::from_secs(30)));
     }
     let kind = match change.kind.to_ascii_uppercase().as_str() {
         "STRING" => "REG_SZ",
@@ -1031,7 +1084,7 @@ pub fn registry_change(change: RegistryChange) -> ToolResult {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    output_result(command.output().map_err(|e| e.to_string()))
+    output_result(bounded_output(command, std::time::Duration::from_secs(30)))
 }
 
 pub fn system_report() -> Result<SystemReport, String> {
@@ -1441,10 +1494,7 @@ fn wifi_reset(target: &str) -> ToolResult {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        command
-            .output()
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        bounded_output(command, TOOL_LIMIT).map(|_| ())
     };
     let mut declined = false;
     let started = if crate::dns::is_elevated() {

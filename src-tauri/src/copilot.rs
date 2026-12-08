@@ -64,15 +64,13 @@ pub(crate) fn copilot_path() -> Option<PathBuf> {
 }
 
 /// What `copilot --version` says, or nothing if it says anything but a version.
+///
+/// Bounded, because this runs once per candidate and a launcher that stops to
+/// ask something would otherwise hold the panel's status - and every question
+/// asked in it - for good. A candidate that does not answer in time is not the
+/// CLI.
 fn version_of(path: &Path) -> String {
-    command(path)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| crate::term::version_line(&String::from_utf8_lossy(&out.stdout)))
-        .unwrap_or_default()
+    crate::term::version_within(command(path))
 }
 
 fn command(path: &Path) -> Command {
@@ -154,12 +152,22 @@ pub async fn copilot_send(
     session: Option<String>,
     model: Option<String>,
 ) -> Result<(), String> {
-    let Some(path) = copilot_path() else {
-        return Err("GitHub Copilot CLI is not installed.".into());
+    // Finding the CLI is not a lookup: it stats every folder on PATH and then
+    // runs `--version` on each candidate until one answers, and the project
+    // can live on a share. All of it is on a pool thread, never on one of the
+    // handful of async workers every click in the app is answered by.
+    let path = {
+        let cwd = cwd.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<PathBuf, String> {
+            let path = copilot_path().ok_or("GitHub Copilot CLI is not installed.")?;
+            if !Path::new(&cwd).is_dir() {
+                return Err("That folder no longer exists.".into());
+            }
+            Ok(path)
+        })
+        .await
+        .unwrap_or_else(|_| Err("Looking for GitHub Copilot CLI did not finish.".into()))?
     };
-    if !Path::new(&cwd).is_dir() {
-        return Err("That folder no longer exists.".into());
-    }
     let _ = copilot_cancel(tab.clone()).await;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -220,10 +228,14 @@ pub async fn copilot_send(
             }
         }
 
-        let code = running()
+        // Taken out on a line of its own so the map is let go before the wait:
+        // held through it, a child that closed its stdout but lingers would
+        // keep every tab's cancel - and so every tab's next question - waiting.
+        let finished = running()
             .lock()
-            .unwrap()
-            .remove(&tab)
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+        let code = finished
             .and_then(|mut child| child.wait().ok())
             .and_then(|status| status.code())
             .unwrap_or(-1);
@@ -321,7 +333,14 @@ fn is_session_id(value: &str) -> bool {
 #[tauri::command]
 pub async fn copilot_cancel(tab: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(mut child) = running().lock().unwrap_or_else(|e| e.into_inner()).remove(&tab) {
+        // Out of the map on a line of its own, so the lock is let go before the
+        // kill and the wait - as a temporary in the `if let` it was held through
+        // both, and every other tab's turn waited on this one ending.
+        let taken = running()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&tab);
+        if let Some(mut child) = taken {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -341,9 +360,12 @@ struct InstallProgress {
 
 #[tauri::command]
 pub async fn copilot_install(app: AppHandle, window: String) -> Result<(), String> {
-    let npm = crate::term::find_program_on_path(&["npm.cmd", "npm.exe", "npm"])
-        .ok_or("Node.js is not installed, so npm cannot run. Install Node.js from nodejs.org.")?;
     tauri::async_runtime::spawn_blocking(move || {
+        // Looked for here, on the pool thread: finding npm stats every folder
+        // on PATH, and one on a drive that has gone away takes seconds.
+        let npm = crate::term::find_program_on_path(&["npm.cmd", "npm.exe", "npm"]).ok_or(
+            "Node.js is not installed, so npm cannot run. Install Node.js from nodejs.org.",
+        )?;
         let mut child = command(&npm)
             .arg("install")
             .arg("-g")

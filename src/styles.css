@@ -5817,6 +5817,16 @@ body.projects-window #status-term-popout{display:none!important}
 .np-rename-hint{display:block;margin-top:6px;color:var(--dim2);font-size:11px}
 .np-rename-hint.bad{color:var(--red)}
 .confirm-actions .btn:disabled{opacity:.45;cursor:default}
+/* The fault dialog (error-log.js): the confirm card, plus the details a
+   report needs and a line for what Copy and Send did. */
+.fault-card{width:min(560px,100%)}
+.fault-card .confirm-actions{flex-wrap:wrap}
+.fault-card .confirm-actions .btn{min-width:0}
+.fault-card .confirm-actions .btn .ms{font-size:16px;margin-right:4px}
+.fault-details{margin-top:10px;font-size:12px;color:var(--dim)}
+.fault-details summary{cursor:pointer;user-select:none}
+.fault-details pre{max-height:180px;overflow:auto;margin:6px 0 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg2,var(--bg0));color:var(--text);font:11px/1.45 Consolas,'Cascadia Mono',monospace;white-space:pre-wrap;word-break:break-word;user-select:text}
+.fault-status{min-height:1.4em;margin:8px 0 0!important;font-size:12px}
 /* Which file the page is: its name, and the folder it lives in. */
 .np-head{flex:0 0 auto;display:flex;align-items:center;gap:8px;min-height:38px;padding:0 24px;border-bottom:1px solid var(--line);color:var(--dim2)}
 .np-head .ms{font-size:16px}
@@ -6064,3 +6074,32 @@ body.projects-window #status-term-popout{display:none!important}
 .has-nav .status-feedback .label{display:none}
 .has-nav .status-version{font-family:'Cascadia Mono',Consolas,monospace;font-size:11.5px;color:var(--dim2)}
 .has-nav .status-version-wrap{margin-right:4px}
+
+/* A region that could not be drawn says so in place, with a way to ask
+   again, rather than sitting blank or stale (drawSafely in app.js). */
+.region-fault{
+  display:flex;align-items:center;gap:12px;margin:14px;padding:12px 14px;
+  border:1px solid color-mix(in srgb,var(--red) 40%,var(--line));border-radius:10px;
+  background:color-mix(in srgb,var(--red) 7%,var(--bg1));color:var(--text);font-size:12.5px;
+}
+.region-fault>.ms{flex:none;font-size:20px;color:var(--red)}
+.region-fault>span{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+.region-fault small{color:var(--dim);font-size:11.5px;overflow-wrap:anywhere}
+.region-fault .btn{flex:none}
+
+/* The shell's last error in the status bar, while the Projects banner that
+   normally carries it is out of sight. First on the line, red, dismissable. */
+.act-error{color:var(--red);max-width:min(560px,60vw)}
+.act-error>.ms{font-size:15px}
+.act-error .act-label{color:var(--red);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.act-dismiss{
+  display:inline-grid;place-items:center;width:20px;height:20px;flex:none;padding:0;border:0;
+  border-radius:5px;background:none;color:var(--dim);cursor:pointer;
+}
+.act-dismiss .ms{font-size:14px}
+.act-dismiss:hover{background:var(--bg3);color:var(--text)}
+
+/* A tool in its own window gets the status bar's one line along its foot, so
+   what it is doing - or what failed - is said there instead of nowhere. */
+body.tool-popout .pop-status{height:26px;flex:0 0 auto}
+body.tool-popout .pop-status .activity{padding:0 12px;font-size:11.5px;gap:12px}

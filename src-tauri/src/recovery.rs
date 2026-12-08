@@ -96,6 +96,9 @@ pub fn start() {
     if recovered() {
         crate::health::record("recovered", "started again after a crash");
     }
+    // Whatever the run before left about why it ended is shown in the fault
+    // dialog once a window can show it.
+    crate::faults::announce_restart(recovered());
 
     #[cfg(windows)]
     unsafe {
@@ -116,9 +119,30 @@ pub fn start() {
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
         if on_main_thread() {
+            let what = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic with no message".into());
+            let at = info
+                .location()
+                .map(|at| format!("{}:{}", at.file(), at.line()))
+                .unwrap_or_else(|| "unknown".into());
+            crate::faults::write_restart_note(
+                "WinT crashed and was started again",
+                "An internal error stopped the window, so WinT replaced itself with a fresh copy. Anything you had not saved in the old window is gone.",
+                &format!("panic on the main thread: {what}\n    at {at}"),
+            );
             relaunch("a panic on the main thread");
         }
     }));
+}
+
+/// WinT is leaving on purpose: a panic from here on is not a crash to come
+/// back from.
+pub fn disarm() {
+    ARMED.store(false, Ordering::SeqCst);
 }
 
 fn on_main_thread() -> bool {
@@ -129,6 +153,26 @@ fn on_main_thread() -> bool {
     }
     #[cfg(not(windows))]
     false
+}
+
+/// The user chose Restart when asked about a window that stopped answering:
+/// start a fresh WinT and end this one at once. Not guarded like a crash is -
+/// the user asked for it - and ended with `TerminateProcess`, because the
+/// orderly way out goes through the very thread that is stuck.
+pub fn restart_after_hang(stuck_secs: u64) {
+    crate::faults::write_restart_note(
+        "WinT stopped responding and was restarted",
+        &format!("The window did not respond for {stuck_secs} seconds, and you chose to restart it. Anything you had not saved in the old window is gone."),
+        &format!("main thread stuck for {stuck_secs} s; details are in App health"),
+    );
+    // A panic on the way out must not start a second successor.
+    ARMED.store(false, Ordering::SeqCst);
+    spawn_successor(&format!("the window was stuck for {stuck_secs} s and the user chose Restart"));
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), 1);
+    }
 }
 
 /// Start a new WinT that takes over once this one is gone. Only once per run,
@@ -149,6 +193,12 @@ fn relaunch(why: &str) {
         );
         return;
     }
+    spawn_successor(why);
+}
+
+/// Start the WinT that replaces this one. It waits for this process to be
+/// gone before it takes the single-instance lock (see `before_start`).
+fn spawn_successor(why: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -230,6 +280,17 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
                     recent.push(Instant::now());
                     crate::health::record("recovery", format!("{label}: {what} — reloading it"));
                     let _ = sender.Reload();
+                    // Shown by the reloaded page itself once it is back.
+                    crate::faults::raise(
+                        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                            "This window crashed and was reloaded"
+                        } else {
+                            "This window stopped responding and was reloaded"
+                        },
+                        "WinT reloaded it so you can carry on. Anything you had typed into it and not saved is gone.",
+                        format!("{label}: {what}"),
+                        Some(label.clone()),
+                    );
                 }
             } else {
                 // GPU, utility and iframe processes: WebView2 brings those back
@@ -244,6 +305,54 @@ fn watch<R: Runtime>(webview: tauri::Webview<R>) {
         let mut token = 0i64;
         let _ = core.add_ProcessFailed(&handler, &mut token);
     });
+}
+
+/// A page that stopped pulsing (see `health::check_pages`): reload it, and
+/// have it say so once it is back. False when it has been reloaded
+/// `MAX_RELOADS` times inside `RELOAD_WINDOW` already, so reloading is not
+/// helping and the caller should ask the user instead.
+///
+/// The reload goes through the engine, not the page's own script - that is
+/// what is stuck - and is queued on the drawing thread, which `check_pages`
+/// only runs while it is answering.
+pub fn reload_stuck_page<R: Runtime>(app: &AppHandle<R>, label: &str, page: &str, secs: u64) -> bool {
+    use std::collections::HashMap;
+    static RELOADS: Mutex<Option<HashMap<String, Vec<Instant>>>> = Mutex::new(None);
+    {
+        let mut guard = RELOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = guard.get_or_insert_with(HashMap::new).entry(label.to_string()).or_default();
+        recent.retain(|at| at.elapsed() < RELOAD_WINDOW);
+        if recent.len() >= MAX_RELOADS {
+            crate::health::record(
+                "recovery",
+                format!("{label} ({page}): stuck again — left alone after {MAX_RELOADS} reloads"),
+            );
+            return false;
+        }
+        recent.push(Instant::now());
+    }
+    let Some(webview) = app.get_webview(label) else {
+        return true;
+    };
+    crate::health::record(
+        "recovery",
+        format!("{label} ({page}): no answer for {secs} s — reloading it"),
+    );
+    #[cfg(windows)]
+    let _ = webview.with_webview(|platform| unsafe {
+        if let Ok(core) = platform.controller().CoreWebView2() {
+            let _ = core.Reload();
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = webview;
+    crate::faults::raise(
+        "This window stopped responding and was reloaded",
+        format!("It did not respond for {secs} seconds, so WinT reloaded it. Anything you had typed into it and not saved is gone."),
+        format!("{label} ({page}): no pulse for {secs} s"),
+        Some(label.to_string()),
+    );
+    true
 }
 
 /// The engine behind every window is gone; only a new process gets a new one.

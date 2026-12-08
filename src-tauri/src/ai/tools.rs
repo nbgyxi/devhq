@@ -14,6 +14,15 @@ pub enum Risk {
     Write,
     Execute,
 }
+/// How long a project check - `cargo check`, `npm run test` and the like - may
+/// run for an assistant. A cold `cargo build` of a large workspace takes a few
+/// minutes; past this it is not a check any more, it is stuck.
+pub const PROJECT_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// How long `ping` may take. Four echoes at three seconds each, and a margin
+/// for a name that is slow to resolve.
+const PING_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct ToolRegistry {
     roots: Vec<PathBuf>,
     enabled: HashSet<String>,
@@ -413,6 +422,14 @@ impl ToolRegistry {
                 "No Cargo.toml or package.json was found in that project directory.".into(),
             );
         };
+        let label = format!(
+            "{} {}",
+            program
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            command_args.join(" ")
+        );
         let mut command = Command::new(program);
         command.current_dir(&dir).args(command_args);
         #[cfg(windows)]
@@ -420,14 +437,33 @@ impl ToolRegistry {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
-        let output = command
-            .output()
+        // Bounded, and killed - tree and all - when the bound runs out. A
+        // check the model asked for can wait on a lock another build holds, or
+        // be an npm script that turns out to start a watcher, and an unbounded
+        // `.output()` then held the whole conversation open for good.
+        let run = crate::term::output_within(command, PROJECT_CHECK_WAIT)
             .map_err(|e| format!("Could not start project check: {e}"))?;
+        let output = run.output;
         let mut text = String::from_utf8_lossy(&output.stdout).to_string();
         text.push_str(&String::from_utf8_lossy(&output.stderr));
         if text.len() > 32_000 {
-            text.truncate(32_000);
-            text.push_str("\nâ€¦[truncated]");
+            let mut cut = 32_000;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text.push_str("\n…[truncated]");
+        }
+        if run.timed_out {
+            return Ok(json!({
+                "success": false,
+                "timedOut": true,
+                "message": format!(
+                    "`{label}` did not finish within {} minutes and was stopped. The output below is what it printed until then.",
+                    PROJECT_CHECK_WAIT.as_secs() / 60
+                ),
+                "output": text,
+            }));
         }
         Ok(json!({"success":output.status.success(),"exitCode":output.status.code(),"output":text}))
     }
@@ -629,15 +665,30 @@ impl ToolRegistry {
                     use std::os::windows::process::CommandExt;
                     command.creation_flags(0x0800_0000);
                 }
-                let output = command
-                    .output()
+                // Four echoes at three seconds each is twelve; the rest is
+                // name resolution, which is what hangs when DNS is down.
+                let run = crate::term::output_within(command, PING_WAIT)
                     .map_err(|e| format!("Could not start ping: {e}"))?;
+                let output = run.output;
                 let mut text = String::from_utf8_lossy(&output.stdout).to_string();
                 if text.is_empty() {
                     text = String::from_utf8_lossy(&output.stderr).to_string();
                 }
                 if text.len() > 12000 {
-                    text.truncate(12000);
+                    let mut cut = 12000;
+                    while !text.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    text.truncate(cut);
+                }
+                if run.timed_out {
+                    return Ok(json!({
+                        "domain": target,
+                        "success": false,
+                        "timedOut": true,
+                        "message": format!("ping did not finish within {} seconds and was stopped.", PING_WAIT.as_secs()),
+                        "output": text,
+                    }));
                 }
                 Ok(json!({"domain":target,"success":output.status.success(),"output":text}))
             }

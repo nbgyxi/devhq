@@ -245,9 +245,14 @@
   async function confirmContinue() {
     const old = age(st.startedAt);
     const message = `This audit is from history. Continuing it starts a new ${agentName()} session, and that agent does not have the context of the one that ran it: it only gets the findings WinT kept, so it may have lost details and may need to redo work, which can cost more. This audit is ${old} old, so what it shows may no longer be current.`;
-    const answer = window.wintConfirm
-      ? await window.wintConfirm({ title: "Start a new agent for this old audit?", message, confirmLabel: "Start a new agent", cancelLabel: "Cancel", icon: "history", tone: "accent" })
-      : window.confirm(message);
+    // WinT's own dialog only. The browser's `confirm()` stops the page until
+    // it is answered; if the dialog is somehow missing, nothing is started
+    // and the fault is shown instead.
+    if (!window.wintConfirm) {
+      window.wintErrorLog?.fault("Could not ask first", "The confirmation dialog did not load, so no new agent was started for this old audit.");
+      return false;
+    }
+    const answer = await window.wintConfirm({ title: "Start a new agent for this old audit?", message, confirmLabel: "Start a new agent", cancelLabel: "Cancel", icon: "history", tone: "accent" });
     return answer === true;
   }
 
