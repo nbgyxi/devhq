@@ -16,6 +16,16 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.17",
+      title: "Startup and tray, and App health, in the tool layout",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Startup and tray and App health show the rows they are still reading as placeholders by name, instead of a Reading line."],
+        ["better", "Both have a footer along the bottom with the last thing they did. App health's footer follows the troubleshooting files as they are collected."],
+        ["fix", "App health said nothing when Show the log file failed. The footer now shows why."],
+      ],
+    },
+    {
       version: "0.200.16",
       title: "Screenshot says what it did",
       date: "2026-12-08",

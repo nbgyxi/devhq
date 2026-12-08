@@ -110,18 +110,21 @@
     return `Windows keeps a record of every program that has ever put an icon in the tray. These are the ones running now${st.history ? ", and every other one it remembers" : ""} — each with where it is started from.`;
   }
 
+  // Rows still coming, drawn by name so it is plain which ones.
+  const skelRows = (names) => names.map((name) => `<div class="skel-row" aria-busy="true"><strong>${esc(name)}</strong><i></i></div>`).join("");
+
   function shell() {
-    return `
+    return `<div class="tool-layout"><div class="tool-main">
       <div class="win-controls">
         <label class="grow"><span>Search</span><input type="search" data-startup-search placeholder="a program, a command or where it starts from" value="${esc(st.query)}"></label>
         <label class="startup-check"><input type="checkbox" data-startup-history${st.history ? " checked" : ""}><span>Every icon ever recorded</span></label>
       </div>
-      <div class="win-status" data-startup-status>${esc(st.message)}</div>
       <h3 class="startup-head">Starts with Windows</h3>
       <div data-startup-list></div>
       <h3 class="startup-head">Notification area</h3>
       <p class="startup-note" data-startup-note>${esc(trayNote())}</p>
-      <div data-tray-list></div>`;
+      <div data-tray-list></div>
+      </div><footer class="tool-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" data-startup-status title="${esc(st.message)}">${esc(st.message)}</span><span class="tool-foot-gap"></span></footer></div>`;
   }
 
   function entryRow(entry) {
@@ -149,7 +152,7 @@
     const host = root.querySelector("[data-startup-list]");
     if (!host) return;
     if (!st.entries) {
-      host.innerHTML = '<div class="win-empty">Reading what starts with Windows…</div>';
+      host.innerHTML = skelRows(["Registry Run keys", "Startup folders"]);
       return;
     }
     const rows = st.entries.filter((entry) =>
@@ -189,7 +192,7 @@
     const host = root.querySelector("[data-tray-list]");
     if (!host) return;
     if (!st.icons) {
-      host.innerHTML = '<div class="win-empty">Reading the notification area…</div>';
+      host.innerHTML = skelRows(["Icons in the tray now", "Icons Windows remembers"]);
       return;
     }
     const rows = st.icons
@@ -212,7 +215,7 @@
   function status(message) {
     st.message = message;
     const node = root?.querySelector("[data-startup-status]");
-    if (node) node.textContent = message;
+    if (node) { node.textContent = message; node.title = message; }
   }
 
   /** Both lists, next time anything is drawn. */
