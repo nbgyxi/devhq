@@ -961,27 +961,6 @@
       status(String(error), "bad");
     }
   }
-  /*
-  function renderHelp(tool){
-    const utility=(window.wintUtilTools?.catalog?.()||[]).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
-    const byId=(id)=>catalog.find((item)=>item.id===id);
-    const useful=[
-      byId('time-tracker'),byId('clipboard'),
-      {id:'disk-space',name:'Disk space',icon:'hard_drive',hint:'see what fills a drive and drill into folders'},
-      {id:'path-ping',name:'Path Ping',icon:'route',hint:'find latency and packet loss at every hop'},
-    ].filter(Boolean);
-    const developer=[
-      {id:'ports',name:'Processes and ports',icon:'lan',hint:'ports, processes, resource use, and termination'},
-      {id:'dns',name:'DNS',icon:'dns',hint:'lookups and resolver comparison'},
-      {id:'hosts',name:'Hosts File',icon:'edit_note',hint:'inspect and safely edit local hostname overrides'},
-      {id:'network',name:'Network',icon:'network_check',hint:'inspect live traffic and the processes behind it'},
-      byId('log-tail'),byId('lock-inspector'),
-    ].filter(Boolean);
-    const technical=catalog.filter((item)=>item.id!=='help'&&!['time-tracker','clipboard','log-tail','lock-inspector'].includes(item.id)).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
-    const cards=(items)=>items.map((item)=>`<button type="button" class="help-tool" data-help-tool="${esc(item.id)}" title="Open ${esc(item.name)}">${icon(item.icon)}<span><strong>${esc(item.name)}</strong><small>${esc(item.hint)}</small></span>${icon('arrow_forward')}</button>`).join('');
-    host.innerHTML=header(tool,`<div class="help-page"><section class="help-lead"><span>${icon('search')}</span><div><h2>Search is how you get anywhere</h2><p>Press <kbd>Ctrl</kbd> + <kbd>K</kbd> from any screen, or type <kbd>&gt;</kbd> while you are not editing a field. Start typing a tool, project, action, technology, port, or process.</p></div></section><div class="help-columns"><section class="help-panel"><header>${icon('manage_search')}<strong>How results work</strong></header><ul><li>An empty search only shows destinations you opened recently.</li><li>Typing searches names first, then descriptions and keywords.</li><li>Use <kbd>↑</kbd>/<kbd>↓</kbd> and <kbd>Enter</kbd>, or click a row.</li><li>Pinned tools sit in the rail on the left, under the sections.</li><li><kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>9</kbd> opens the matching pinned tool.</li><li>Type <kbd>kill</kbd> plus a process, PID, or port to find termination commands.</li></ul></section><section class="help-panel"><header>${icon('bolt')}<strong>Commands and destinations</strong></header><div class="help-command"><code>Rescan projects</code><span>Run the project scan again · F5</span></div><div class="help-command"><code>Toggle terminal panel</code><span>Show or hide docked terminals · Ctrl+`</span></div><div class="help-command"><code>Show / Remove …</code><span>Turn project filters on and off</span></div><div class="help-command"><code>Run / Terminal / Pull …</code><span>Project actions generated from scanned repositories</span></div><div class="help-command"><code>Kill …</code><span>Terminate a matching process from search</span></div><div class="help-command"><code>Home / Settings</code><span>The rail on the left lists every tool by section</span></div></section></div><section class="help-tools"><header><div>${icon('handyman')}<strong>Available tools</strong></div><small>${core.length+native.length+utility.length} tools · type any name in search</small></header><h3>Core</h3><div class="help-tool-grid">${cards(core)}</div><h3>Windows and diagnostics</h3><div class="help-tool-grid">${cards(native)}</div><h3>Encode, hash, time, and formats</h3><div class="help-tool-grid">${cards(utility)}</div></section></div>`);
-  }
-  */
   function renderEvents(tool) {
     host.innerHTML = header(tool, `<div class="event-toolbar"><div class="event-checks"><strong>Channels</strong>${['Application','System','Security'].map((x)=>`<label><input type="checkbox" data-event-channel value="${x}"${x!=='Security'?' checked':''}>${x}</label>`).join('')}</div><div class="event-checks"><strong>Levels</strong>${['Critical','Error','Warning','Information'].map((x)=>`<label><input type="checkbox" data-event-level value="${x}"${x!=='Information'?' checked':''}>${x==='Information'?'Info':x}</label>`).join('')}</div><label class="event-filter">${icon('filter_alt')}<input data-event-text placeholder="Regex filter provider, ID, or message"></label><button class="btn" data-win-refresh>${icon('refresh')}Read latest</button><button class="btn primary" data-event-stream>${icon('play_arrow')}Start</button></div><div class="event-presets"><span>Presets</span>${[['Unhandled exceptions','Unhandled exception|System\\.\\w+Exception'],['Win32 errors','0x[0-9A-Fa-f]{8}'],['Timeouts','timed out|ECONNREFUSED|Retrying'],['Access denied','Access is denied|0x80070005'],['Port collisions',':\\d{4,5}.*(?:bind|socket)']].map(([name,value])=>`<button data-event-preset="${esc(value)}">${esc(name)}</button>`).join('')}<button data-event-clear>${icon('delete_sweep')}Clear</button></div><div class="win-status event-status" data-win-status>Subscribed to Application and System · paused</div><div class="event-workspace"><section class="event-list"><header><span>Time</span><span>Level</span><span>Provider</span><span>ID</span><span>Channel</span></header><div data-event-results><div class="win-empty">Press Start to read the newest matching events.</div></div></section><aside class="event-detail" data-event-detail>${renderEventDetail()}</aside></div>`);
   }
@@ -1255,10 +1234,7 @@
     armed = ""; await loadRegistry();
   }
   function renderSystem(tool) {
-    const tabs=`<div class="system-tabs">${[['environment','route','Environment'],['locks','lock_person','Lock Inspector'],['logs','description','Log Tail']].map(([id,glyph,name])=>`<button class="${systemMode===id?'on':''}" data-system-mode="${id}">${icon(glyph)}${name}</button>`).join('')}</div>`;
-    if(systemMode==='locks'){host.innerHTML=header(tool,`${tabs}<div class="system-subtool"><div class="win-controls"><label class="grow">File or folder<input data-lock-path spellcheck="false" placeholder="Drop or paste a path"></label><button class="btn primary" data-lock-go>${icon('search')}Inspect locks</button></div><div class="win-status" data-win-status>Restart Manager will ask Windows which processes hold this path.</div><div data-lock-results></div></div>`);return;}
-    if(systemMode==='logs'){host.innerHTML=header(tool,`${tabs}<div class="system-subtool"><div class="win-controls"><label class="grow">Log file<input data-log-path spellcheck="false" placeholder="C:\\logs\\app.log"></label><label>Lines<input data-log-lines type="number" min="10" max="2000" value="300"></label><label class="grow">Filter<input data-log-filter placeholder="text or regular expression"></label><button class="btn primary" data-log-start>${icon('play_arrow')}Follow</button></div><div class="win-status" data-win-status>Choose a local text log to follow.</div><pre class="log-tail-output" data-log-output></pre></div>`);return;}
-    host.innerHTML = header(tool, `${tabs}<div class="system-env" data-system-results><div class="win-empty">Reading user and machine environment…</div></div>`);
+    host.innerHTML = header(tool, `<div class="system-env" data-system-results><div class="win-empty">Reading user and machine environment…</div></div>`);
     loadSystem();
   }
   async function loadSystem() {
@@ -1269,9 +1245,6 @@
       status(`${report.paths.length} PATH entries scanned`, bad ? "warn" : "ok");
     } catch (error) { status(String(error), "bad"); }
   }
-  /* Legacy draft kept out of execution while the structured renderer below is used.
-  function renderSystemEnvironment(){const root=host.querySelector('[data-system-results]');if(!root)return;const paths=systemReport.paths.filter((p)=>p.scope===systemScope),vars=systemReport.variables.filter((v)=>v.scope===systemScope),issues=paths.filter((p)=>p.status!=='ok');const selected=systemSelected==='Path'?{name:'Path',value:paths.map((p)=>p.value).join(';')}:(vars.find((v)=>v.name===systemSelected)||vars[0]);root.innerHTML=`<aside class="system-vars"><div class="system-scopes"><button class="${systemScope==='user'?'on':''}" data-system-scope="user">${icon('person')}User</button><button class="${systemScope==='machine'?'on':''}" data-system-scope="machine">${icon('computer')}Machine</button></div><button class="system-var ${systemSelected==='Path'?'on':''}" data-system-var="Path">${icon('route')}<span><strong>Path</strong><small>${paths.length} entries · ${issues.length} findings</small></span></button>${vars.map((v)=>`<button class="system-var ${systemSelected===v.name?'on':''}" data-system-var="${esc(v.name)}">${icon('data_object')}<span><strong>${esc(v.name)}</strong><small>${esc(v.value)}</small></span></button>`).join('')}<footer>${vars.length+1} variables in ${systemScope} scope</footer></aside><section class="system-path-panel"><header>${icon('route')}<strong>${systemScope==='user'?'User':'Machine'} PATH</strong><span>${paths.length} entries</span><i></i>${['missing','duplicate','unresolved'].map((kind)=>`<em class="path-${kind}">${paths.filter((p)=>p.status===kind).length} ${kind}</em>`).join('')}</header><div class="system-path-rows">${paths.map((p,index)=>`<div class="system-path-row path-${esc(p.status)}"><code>${index+1}</code>${icon(p.status==='ok'?'check_circle':p.status==='missing'?'folder_off':p.status==='duplicate'?'filter_none':'help')}<span><strong class="mono">${esc(p.value)}</strong>${p.detail?`<small>${icon('subdirectory_arrow_right')}${esc(p.detail)}</small>`:''}</span><em>${esc(p.status)}</em></div>`).join('')}</div></section><aside class="system-findings"><section><header>${icon('data_object')}<strong>${esc(selected?.name||'Variable')}</strong><small>${esc(systemScope)}</small></header><p class="mono">${esc(selected?.value||'')}</p></section><section class="findings"><header>${icon('rule')}<strong>Findings</strong><small>${issues.length}</small></header>${issues.length?issues.map((p)=>`<div>${icon(p.status==='missing'?'folder_off':p.status==='duplicate'?'filter_none':'help')}<span><strong>${esc(p.status)}</strong><small class="mono">${esc(p.value)} · ${esc(p.detail)}</small></span></div>`).join(''):'<div class="system-clean">${icon('check_circle')}No PATH findings in this scope.</div>'}</section></aside>`;}
-  */
   function renderSystemEnvironment(){
     const root=host.querySelector('[data-system-results]');if(!root)return;
     const paths=systemReport.paths.filter((p)=>p.scope===systemScope);
@@ -1908,20 +1881,57 @@
     if (active === "disk-check" && host) renderDiskCheck(catalog.find((item) => item.id === "disk-check"));
   }
 
+  // Log tail and Lock inspector in the tool layout. The inputs are drawn once
+  // when the tool opens and every reading is written into the page around
+  // them, so a path half typed never loses its caret.
+  let logLast = { path: "", lines: [], size: 0 };
+  function logName(path) { return String(path || "").split(/[\\/]/).filter(Boolean).pop() || path; }
   function renderLogTail(tool) {
-    host.innerHTML = header(tool, `<div class="win-controls"><label class="grow">Log file<input data-log-path spellcheck="false" placeholder="C:\\logs\\app.log"></label><label>Lines<input data-log-lines type="number" min="10" max="2000" value="300"></label><label class="grow">Filter<input data-log-filter placeholder="text or regular expression"></label><button class="btn primary" data-log-start>${icon("play_arrow")} Start</button></div><div class="win-status" data-win-status>Choose a local text log to follow.</div><pre class="log-tail-output" data-log-output></pre>`);
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong data-log-now>Not following</strong><span data-log-note>Choose a local text log to follow.</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-log-start>${icon("play_arrow")}Follow</button></div></section>
+      <div class="win-controls tool-options-fields"><label class="grow">Log file<input data-log-path spellcheck="false" placeholder="C:\\logs\\app.log"></label><label>Lines<input data-log-lines type="number" min="10" max="2000" value="300"></label><label class="grow">Filter<input data-log-filter placeholder="text or regular expression"></label></div>
+      <div class="tool-detail"><pre class="log-tail-output" data-log-output></pre></div>
+    </div>${foot("Choose a local text log to follow.", `<button type="button" class="tool-foot-btn" data-win-refresh>${icon("refresh")}Read now</button><button type="button" class="tool-foot-btn" data-related-tool="lock-inspector">${icon("lock_open")}Lock inspector</button>`)}</div>`);
+  }
+  /** The state zone: following or not, and which file. */
+  function logState() {
+    const now = host?.querySelector("[data-log-now]");
+    const note = host?.querySelector("[data-log-note]");
+    const button = host?.querySelector("[data-log-start]");
+    if (now) now.textContent = timer ? `Following ${logName(logLast.path)}` : logLast.path ? `Paused on ${logName(logLast.path)}` : "Not following";
+    if (note) note.textContent = logLast.path ? `${logLast.path} · ${(logLast.size / 1024).toFixed(1)} KB` : "Choose a local text log to follow.";
+    if (button) { button.innerHTML = `${icon(timer ? "pause" : "play_arrow")}${timer ? "Pause" : "Follow"}`; button.classList.toggle("primary", !timer); }
+  }
+  /** The filter applies to the lines already read, as it is typed. */
+  function drawLogLines() {
+    const out = host?.querySelector("[data-log-output]");
+    if (!out) return 0;
+    const filter = host.querySelector("[data-log-filter]")?.value || "";
+    let rows = logLast.lines;
+    if (filter) { try { const re = new RegExp(filter, "i"); rows = rows.filter((line) => re.test(line)); } catch { rows = rows.filter((line) => line.toLowerCase().includes(filter.toLowerCase())); } }
+    const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
+    out.textContent = rows.join("\n");
+    if (atEnd || timer) out.scrollTop = out.scrollHeight;
+    return rows.length;
   }
   async function loadLogTail() {
-    const path=host.querySelector("[data-log-path]").value.trim(); if(!path)return status("Enter a log file path.","warn");
-    const lines=Number(host.querySelector("[data-log-lines]").value)||300; const filter=host.querySelector("[data-log-filter]").value;
-    try { const result=await work("log-tail",`Reading ${path}`,invoke("log_tail",{path,lines})); let rows=result.lines;
-      if(filter){try{const re=new RegExp(filter,"i");rows=rows.filter((line)=>re.test(line));}catch{rows=rows.filter((line)=>line.toLowerCase().includes(filter.toLowerCase()));}}
-      host.querySelector("[data-log-output]").textContent=rows.join("\n"); host.querySelector("[data-log-output]").scrollTop=host.querySelector("[data-log-output]").scrollHeight;
-      status(`${rows.length} lines shown · ${(result.size/1024).toFixed(1)} KB`,"ok");
-    } catch(error){status(String(error),"bad");}
+    const path = host.querySelector("[data-log-path]")?.value.trim();
+    if (!path) return status("Enter a log file path.", "warn");
+    const lines = Number(host.querySelector("[data-log-lines]")?.value) || 300;
+    try {
+      const result = await work("log-tail", `Reading ${logName(path)}`, invoke("log_tail", { path, lines }));
+      logLast = { path, lines: result.lines || [], size: result.size || 0 };
+      const shown = drawLogLines();
+      logState();
+      status(`${shown} lines shown · ${(logLast.size / 1024).toFixed(1)} KB`, "ok");
+    } catch (error) { status(String(error), "bad"); }
   }
   function renderLockInspector(tool) {
-    host.innerHTML=header(tool,`<div class="win-controls"><label class="grow">File or folder<input data-lock-path spellcheck="false" placeholder="C:\\code\\project\\target"></label><button class="btn primary" data-lock-go>${icon("search")} Inspect</button></div><div class="win-status" data-win-status>Restart Manager will ask Windows which processes hold this path.</div><div data-lock-results></div>`);
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong data-lock-now>No path inspected</strong><span data-lock-note>Restart Manager asks Windows which processes hold a file or folder.</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-lock-go>${icon("search")}Inspect</button></div></section>
+      <div class="win-controls tool-options-fields"><label class="grow">File or folder<input data-lock-path spellcheck="false" placeholder="C:\\code\\project\\target"></label></div>
+      <div class="tool-detail" data-lock-results></div>
+    </div>${foot("Enter a file or folder, then Inspect.", `<button type="button" class="tool-foot-btn" data-related-tool="ports">${icon("lan")}Processes and ports</button>`)}</div>`);
   }
   function renderClipboard(tool) {
     const rows = readClips();
@@ -1976,8 +1986,28 @@
       status("Unpinned entries forgotten.", "ok");
     } catch (error) { status(String(error), "bad"); }
   }
-  async function inspectLocks(){const path=host.querySelector("[data-lock-path]").value.trim();if(!path)return status("Enter a file or folder path.","warn");status("Asking Restart Manager…");
-    try{const rows=await work("lock-inspect",`Inspecting locks on ${path}`,invoke("lock_inspect",{path}));host.querySelector("[data-lock-results]").innerHTML=rows.length?`<table class="win-table"><thead><tr><th>Process</th><th>PID</th><th>Service</th><th>Restartable</th></tr></thead><tbody>${rows.map((r)=>`<tr><td>${esc(r.name||"Unknown")}</td><td class="mono">${esc(r.pid)}</td><td>${esc(r.service||"—")}</td><td>${r.restartable?"yes":"no"}</td></tr>`).join("")}</tbody></table>`:`<div class="win-empty">Windows reports no process holding this path.</div>`;status(`${rows.length} locking process${rows.length===1?"":"es"}`,rows.length?"warn":"ok");}catch(error){status(String(error),"bad");}}
+  async function inspectLocks() {
+    const path = host.querySelector("[data-lock-path]")?.value.trim();
+    if (!path) return status("Enter a file or folder path.", "warn");
+    const results = host.querySelector("[data-lock-results]");
+    const now = host.querySelector("[data-lock-now]");
+    const note = host.querySelector("[data-lock-note]");
+    if (results) results.innerHTML = skelRows([`Processes holding ${logName(path)}`]);
+    if (now) { now.textContent = `Inspecting ${logName(path)}`; now.classList.add("is-loading"); }
+    status(`Asking Restart Manager about ${path}`);
+    try {
+      const rows = await work("lock-inspect", `Inspecting locks on ${path}`, invoke("lock_inspect", { path }));
+      if (active !== "lock-inspector") return;
+      if (results) results.innerHTML = rows.length ? `<table class="win-table"><thead><tr><th>Process</th><th>PID</th><th>Service</th><th>Restartable</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.name || "Unknown")}</td><td class="mono">${esc(r.pid)}</td><td>${esc(r.service || "—")}</td><td>${r.restartable ? "yes" : "no"}</td></tr>`).join("")}</tbody></table>` : `<div class="win-empty">Windows reports no process holding this path.</div>`;
+      if (now) { now.textContent = rows.length ? `${rows.length} process${rows.length === 1 ? "" : "es"} hold it` : "Nothing holds it"; now.classList.remove("is-loading"); }
+      if (note) note.textContent = path;
+      status(`${rows.length} locking process${rows.length === 1 ? "" : "es"}`, rows.length ? "warn" : "ok");
+    } catch (error) {
+      if (results) results.innerHTML = "";
+      if (now) { now.textContent = "Could not inspect"; now.classList.remove("is-loading"); }
+      status(String(error), "bad");
+    }
+  }
   function click(event) {
     const helpTool=event.target.closest('[data-help-tool]');if(helpTool){window.wintShell?.openTool(helpTool.dataset.helpTool);return;}
     const cliCopy=event.target.closest('[data-cli-copy]');if(cliCopy){window.wintCopy.copy(cliCopy.dataset.cliCopy,cliCopy).catch(()=>{});return;}
@@ -1993,7 +2023,7 @@
     if(event.target.closest("[data-snd-settings]"))return sndSettings();
     const sndShowBtn=event.target.closest("[data-snd-show]");if(sndShowBtn)return sndShow(sndShowBtn.dataset.sndShow);
     const related=event.target.closest("[data-related-tool]");if(related){window.wintShell?.openTool(related.dataset.relatedTool);return;}
-    if (event.target.closest("[data-win-refresh]")) return active === "events" ? loadEvents() : active === "registry" ? (regMode === "watch" ? pollRegistry() : loadRegistry()) : active === "system" ? (systemMode === "environment" ? loadSystem() : systemMode === "locks" ? inspectLocks() : loadLogTail()) : active === "log-tail" ? loadLogTail() : active === "lock-inspector" ? inspectLocks() : render();
+    if (event.target.closest("[data-win-refresh]")) return active === "events" ? loadEvents() : active === "registry" ? (regMode === "watch" ? pollRegistry() : loadRegistry()) : active === "system" ? loadSystem() : active === "log-tail" ? loadLogTail() : active === "lock-inspector" ? inspectLocks() : render();
     if (event.target.closest("[data-tracker-toggle]")) return setTrackerEnabled(!trackerStatus.enabled);
     if (event.target.closest("[data-awake-toggle]")) return setKeepAwake(!awakeActive, awakeDuration);
     const awakeFlag=event.target.closest("[data-awake-flag]");if(awakeFlag&&!awakeActive){const id=awakeFlag.dataset.awakeFlag;if(id==="system"){awakeSystem=!awakeSystem;if(!awakeSystem)awakeAway=false;}if(id==="display")awakeDisplay=!awakeDisplay;if(id==="away"){awakeAway=!awakeAway;if(awakeAway)awakeSystem=true;}return renderKeepAwake(catalog.find((x)=>x.id===active));}
@@ -2033,13 +2063,12 @@
     const valueRow=event.target.closest('[data-reg-value]');if(valueRow){regSelected=valueRow.dataset.regValue;for(const row of host.querySelectorAll('[data-reg-value]'))row.classList.toggle('on',row===valueRow);return renderRegistryDetail();}
     if(event.target.closest('[data-reg-save]')){const row=regRows.find((r)=>r.name===regSelected);if(!row)return;return changeRegistry({path:regPath,name:row.name,kind:host.querySelector('[data-reg-kind]').value,value:host.querySelector('[data-reg-data]').value,delete:false});}
     if(event.target.closest('[data-reg-watch]')){const button=event.target.closest('[data-reg-watch]');if(timer){clearInterval(timer);timer=0;button.innerHTML=`${icon('play_arrow')}Start watch`;return status('Watch paused.');}regWatch.clear();pollRegistry();timer=setInterval(pollRegistry,2000);button.innerHTML=`${icon('pause')}Pause`;return status(`Watching ${regPath}…`,'ok');}
-    if(event.target.closest("[data-log-start]")){const button=event.target.closest("[data-log-start]");if(timer){clearInterval(timer);timer=0;button.innerHTML=`${icon("play_arrow")} Start`;return status("Tail paused.");}loadLogTail();timer=setInterval(loadLogTail,1500);button.innerHTML=`${icon("pause")} Pause`;return;}
+    if(event.target.closest("[data-log-start]")){if(timer){clearInterval(timer);timer=0;logState();return status("Tail paused.");}if(!host.querySelector("[data-log-path]")?.value.trim())return status("Enter a log file path.","warn");timer=setInterval(loadLogTail,1500);logState();loadLogTail();return;}
     const diskVolume=event.target.closest("[data-disk-volume]");if(diskVolume){if(disk.running)return;disk.drive=diskVolume.dataset.diskVolume;return renderDiskCheck(catalog.find((item)=>item.id==="disk-check"));}
     const diskMode=event.target.closest("[data-disk-mode]");if(diskMode){if(disk.running)return;disk.mode=diskMode.dataset.diskMode;return renderDiskCheck(catalog.find((item)=>item.id==="disk-check"));}
     if(event.target.closest("[data-disk-log]")){disk.showLog=!disk.showLog;return renderDiskCheck(catalog.find((item)=>item.id==="disk-check"));}
     if(event.target.closest("[data-disk-run]"))return startDiskCheck();
     if(event.target.closest("[data-lock-go]"))return inspectLocks();
-    const systemTab=event.target.closest('[data-system-mode]');if(systemTab){clearInterval(timer);timer=0;systemMode=systemTab.dataset.systemMode;return renderSystem(catalog.find((x)=>x.id==='system'));}
     const scopeButton=event.target.closest('[data-system-scope]');if(scopeButton){systemScope=scopeButton.dataset.systemScope;systemSelected='Path';return renderSystemEnvironment();}
     const variable=event.target.closest('[data-system-var]');if(variable){systemSelected=variable.dataset.systemVar;return renderSystemEnvironment();}
     const key=event.target.closest("[data-reg-key]"); if(key){regPath += `\\${key.dataset.regKey}`;regSelected='';return renderRegistry(catalog.find((x)=>x.id==='registry')); }
@@ -2125,7 +2154,7 @@
   }
   window.wintWindowsTools = {
     catalog: () => catalog.map((x) => ({ ...x })),
-    mount(node) { host = node; host.onclick = click; host.oninput = (event) => { const toolSearch=event.target.closest("[data-dock-tool-search]");if(toolSearch){dockToolQuery=toolSearch.value;filterDockTools();return;} const barSize=event.target.closest("[data-dock-size]");if(barSize){const key=barSize.dataset.dockSize;bar={...bar,[key]:Number(barSize.value)};saveBar();host.querySelector(`[data-dock-size-out="${key}"]`)?.replaceChildren(`${barSize.value} px`);return;} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolumeInput(sndVol); const width=event.target.closest("[data-dock-width]");if(width)host.querySelector("[data-dock-width-out]")?.replaceChildren(`${width.value} dip`); }; host.onchange = (event) => { const toolChoice=event.target.closest("[data-dock-tool-choice]");if(toolChoice){const tool=(toolCatalog||[]).find((x)=>x.id===toolChoice.dataset.dockToolChoice);if(tool){const without=barTools().filter((x)=>x.id!==tool.id);bar={...bar,tools:toolChoice.checked?[...without,{id:tool.id,name:tool.name,icon:tool.icon}]:without};saveBar();renderSidebar(catalog.find((x)=>x.id==="sidebar"));requestAnimationFrame(()=>host.querySelector("[data-dock-tool-search]")?.focus());}return;} const preset=event.target.closest("[data-dock-preset]");if(preset){bar={...bar,iconSize:Number(preset.dataset.iconSize),textSize:Number(preset.dataset.textSize),trayIconSize:Number(preset.dataset.trayIconSize)};return saveBar();} const media=event.target.closest("[data-dock-media]");if(media){bar={...bar,mediaMode:media.value};return saveBar();} const onStart=event.target.closest("[data-dock-on-start]");if(onStart){bar={...bar,dockOnStart:onStart.checked};return saveBar();} const seconds=event.target.closest("[data-dock-clock-seconds]");if(seconds){bar={...bar,clockSeconds:seconds.checked};return saveBar();} const hideBar=event.target.closest("[data-dock-hide-taskbar]");if(hideBar){bar={...bar,hideTaskbar:hideBar.checked};saveBar();host.querySelectorAll("[data-dock-hide-taskbar-completely]").forEach((box)=>{box.disabled=!hideBar.checked;});return dock.docked?dockCall("sidebar_configure",{hideTaskbar:hideBar.checked,hideCompletely:bar.hideTaskbarCompletely===true}):undefined;} const hideAll=event.target.closest("[data-dock-hide-taskbar-completely]");if(hideAll){bar={...bar,hideTaskbarCompletely:hideAll.checked};saveBar();return dock.docked?dockCall("sidebar_configure",{hideCompletely:hideAll.checked}):undefined;} const barSlot=event.target.closest("[data-dock-slot]");if(barSlot){bar={...bar,slots:{...bar.slots,[barSlot.dataset.dockSlot]:barSlot.checked}};return saveBar();} const dockWidth=event.target.closest("[data-dock-width]");if(dockWidth){dock={...dock,width:Number(dockWidth.value)};return dockCall("sidebar_configure",{width:dock.width});} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolume(sndVol); const from=event.target.closest("[data-awake-from]");if(from){const minute=awakeMinutes(from.value);if(minute!==null)saveAwakeSchedule({startMinute:minute});return;} const to=event.target.closest("[data-awake-to]");if(to){const minute=awakeMinutes(to.value);if(minute!==null)saveAwakeSchedule({endMinute:minute});} }; host.onkeydown = (e) => { if (e.key !== "Enter") return; if(e.target.matches("[data-event-text]"))loadEvents();else if(e.target.matches("[data-reg-path]"))loadRegistry();else if(e.target.matches("[data-log-path],[data-log-filter]"))loadLogTail();else if(e.target.matches("[data-lock-path]"))inspectLocks(); }; render(); },
+    mount(node) { host = node; host.onclick = click; host.oninput = (event) => { if(event.target.closest("[data-log-filter]")){drawLogLines();return;} const toolSearch=event.target.closest("[data-dock-tool-search]");if(toolSearch){dockToolQuery=toolSearch.value;filterDockTools();return;} const barSize=event.target.closest("[data-dock-size]");if(barSize){const key=barSize.dataset.dockSize;bar={...bar,[key]:Number(barSize.value)};saveBar();host.querySelector(`[data-dock-size-out="${key}"]`)?.replaceChildren(`${barSize.value} px`);return;} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolumeInput(sndVol); const width=event.target.closest("[data-dock-width]");if(width)host.querySelector("[data-dock-width-out]")?.replaceChildren(`${width.value} dip`); }; host.onchange = (event) => { if(event.target.closest("[data-log-lines]")){if(timer)loadLogTail();return;} const toolChoice=event.target.closest("[data-dock-tool-choice]");if(toolChoice){const tool=(toolCatalog||[]).find((x)=>x.id===toolChoice.dataset.dockToolChoice);if(tool){const without=barTools().filter((x)=>x.id!==tool.id);bar={...bar,tools:toolChoice.checked?[...without,{id:tool.id,name:tool.name,icon:tool.icon}]:without};saveBar();renderSidebar(catalog.find((x)=>x.id==="sidebar"));requestAnimationFrame(()=>host.querySelector("[data-dock-tool-search]")?.focus());}return;} const preset=event.target.closest("[data-dock-preset]");if(preset){bar={...bar,iconSize:Number(preset.dataset.iconSize),textSize:Number(preset.dataset.textSize),trayIconSize:Number(preset.dataset.trayIconSize)};return saveBar();} const media=event.target.closest("[data-dock-media]");if(media){bar={...bar,mediaMode:media.value};return saveBar();} const onStart=event.target.closest("[data-dock-on-start]");if(onStart){bar={...bar,dockOnStart:onStart.checked};return saveBar();} const seconds=event.target.closest("[data-dock-clock-seconds]");if(seconds){bar={...bar,clockSeconds:seconds.checked};return saveBar();} const hideBar=event.target.closest("[data-dock-hide-taskbar]");if(hideBar){bar={...bar,hideTaskbar:hideBar.checked};saveBar();host.querySelectorAll("[data-dock-hide-taskbar-completely]").forEach((box)=>{box.disabled=!hideBar.checked;});return dock.docked?dockCall("sidebar_configure",{hideTaskbar:hideBar.checked,hideCompletely:bar.hideTaskbarCompletely===true}):undefined;} const hideAll=event.target.closest("[data-dock-hide-taskbar-completely]");if(hideAll){bar={...bar,hideTaskbarCompletely:hideAll.checked};saveBar();return dock.docked?dockCall("sidebar_configure",{hideCompletely:hideAll.checked}):undefined;} const barSlot=event.target.closest("[data-dock-slot]");if(barSlot){bar={...bar,slots:{...bar.slots,[barSlot.dataset.dockSlot]:barSlot.checked}};return saveBar();} const dockWidth=event.target.closest("[data-dock-width]");if(dockWidth){dock={...dock,width:Number(dockWidth.value)};return dockCall("sidebar_configure",{width:dock.width});} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolume(sndVol); const from=event.target.closest("[data-awake-from]");if(from){const minute=awakeMinutes(from.value);if(minute!==null)saveAwakeSchedule({startMinute:minute});return;} const to=event.target.closest("[data-awake-to]");if(to){const minute=awakeMinutes(to.value);if(minute!==null)saveAwakeSchedule({endMinute:minute});} }; host.onkeydown = (e) => { if (e.key !== "Enter") return; if(e.target.matches("[data-event-text]"))loadEvents();else if(e.target.matches("[data-reg-path]"))loadRegistry();else if(e.target.matches("[data-log-path],[data-log-filter]"))loadLogTail();else if(e.target.matches("[data-lock-path]"))inspectLocks(); }; render(); },
     open(id) { if (!catalog.some((x) => x.id === id)) return; active = id; render(); if (id === "events") restoreEventPopout(); resumeHandoff(id); },
     opened() { if (active === "events" && timer) loadEvents(); },
     active: () => active,

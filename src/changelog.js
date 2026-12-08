@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.200.8",
+      title: "Log tail and Lock inspector stand on their own",
+      date: "2026-12-08",
+      changes: [
+        ["better", "PATH and environment no longer repeats Log tail and Lock inspector as tabs. Both are tools of their own."],
+        ["better", "Log tail shows whether it is following and which file in large type, with Follow and Pause beside it, and a footer with the last read."],
+        ["better", "The Log tail filter applies to the lines already read as you type, and a new line count is read at once while following."],
+        ["better", "Lock inspector shows how many processes hold the path in large type, the processes still being asked about as a placeholder row, and a footer status line."],
+      ],
+    },
+    {
       version: "0.200.7",
       title: "Clipboard history says what it did",
       date: "2026-12-08",
