@@ -261,10 +261,9 @@
   }
 
   function contextActions(tool) {
-    if (tool.id === "repair-audio") return `<div class="win-context-actions"><button class="btn" data-related-tool="repair-swap">${icon("swap_calls")}Sound</button><i></i><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
-    // Sound carries its own footer: test sound, restart audio, Windows settings.
-    if (tool.id === "repair-swap") return "";
-    if (tool.repairId) return `<div class="win-context-actions"><span>Available targets and current state</span><button class="btn" data-win-refresh>${icon("refresh")}Inspect again</button></div>`;
+    // Every repair carries its own footer with Inspect again and the related
+    // repairs, so nothing is drawn above it.
+    if (tool.repairId) return "";
     return "";
   }
 
@@ -279,9 +278,23 @@
     const popped = window.wintShell?.isToolPopped?.(tool.id) || false;
     return `<header class="tool-head"><button class="btn back tool-back" type="button" data-close-win title="Back to the overview">${icon("arrow_back")}Back</button><span class="tool-plate">${icon(tool.icon)}</span><span class="tool-title">${window.wintShell?.sectionName?.(tool.id) ? `<span class="tool-crumb" data-section="">${esc(window.wintShell.sectionName(tool.id))}<i aria-hidden="true">›</i></span>` : ""}<strong>${esc(tool.name)}</strong><small>${esc(tool.hint)}</small></span>${window.wintMaturity?.badge(tool.id) ?? ""}<button class="tool-popout${popped ? " on" : ""}" data-popout-tool="${esc(tool.id)}">${icon("open_in_new")}${popped ? "Show window" : "Pop out"}</button><button class="tool-pin${pinned ? " on" : ""}" data-win-pin="${esc(tool.id)}">${icon("push_pin")}${pinned ? "Pinned" : "Pin"}</button><button class="tool-close" data-close-win title="Back to overview">${icon("close")}</button></header><div class="win-tool-body">${contextActions(tool)}${body}</div>`;
   }
+  // The last thing a tool said, so a footer drawn again after a re-render
+  // still shows it instead of going back to its opening line.
+  let lastStatus = { tool: "", message: "", tone: "" };
   function status(message, tone = "") {
+    lastStatus = { tool: active, message: String(message ?? ""), tone };
     const node = host?.querySelector("[data-win-status]");
-    if (node) { node.textContent = message; node.dataset.tone = tone; }
+    if (node) { node.textContent = message; node.dataset.tone = tone; node.title = String(message ?? ""); }
+  }
+  /** Zone 5 of the tool layout: the status line, never empty, and the related
+   *  actions. `fallback` is what it says before the tool has said anything. */
+  function foot(fallback, actions = "") {
+    const said = lastStatus.tool === active && lastStatus.message ? lastStatus : { message: fallback, tone: "" };
+    return `<footer class="tool-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" data-win-status data-tone="${esc(said.tone)}" title="${esc(said.message)}">${esc(said.message)}</span><span class="tool-foot-gap"></span>${actions}</footer>`;
+  }
+  /** Rows that are still coming, drawn by name so it is plain which ones. */
+  function skelRows(names) {
+    return names.map((name) => `<div class="skel-row" aria-busy="true"><strong>${esc(name)}</strong><i></i></div>`).join("");
   }
   function work(key, label, promise) {
     window.wintWork?.beginWork(key, label);
@@ -320,7 +333,6 @@
     if (active === "browser") renderBrowser(tool);
     if (active === "sidebar") renderSidebar(tool);
     if (active === "repair-swap") renderAudioChooser(tool);
-    else if (["repair-radio","repair-usb","repair-bounds","repair-wifi"].includes(active)) renderTargetRepair(tool);
     else if (active.startsWith("repair-")) renderRepair(tool);
   }
 
@@ -330,9 +342,12 @@
   // where a docked bar ends up and how wide it is allowed to be.
   let dock = { docked: false, edge: "left", width: 200, taskbarAutoHidden: false };
   let dockKnown = false;
+  // dockKnown means asked; this means answered, so the state zone can say
+  // it is still reading instead of guessing "Not docked".
+  let dockRead = false;
   // The rail can be flipped, resized or undocked from itself; follow it.
   window.__TAURI__?.event?.listen("sidebar:state", (event) => {
-    dock = event.payload; dockKnown = true;
+    dock = event.payload; dockKnown = true; dockRead = true;
     if (active === "sidebar" && !host?.querySelector("[data-dock-width]:active")) renderSidebar(catalog.find((x) => x.id === "sidebar"));
   });
   function renderSidebar(tool) {
@@ -341,36 +356,37 @@
     // then correct it from the backend.
     if (!dockKnown) refreshDock();
     if (!barKnown) loadBar();
-    const scrollTop = host.querySelector(".win-tool-body")?.scrollTop || 0;
+    const scrollTop = host.querySelector(".tool-main")?.scrollTop || 0;
     const edges = [["left", "Left edge"], ["right", "Right edge"]];
-    host.innerHTML = header(tool, `<div class="dock-page">
+    const taskbar = dock.taskbarWindowsHidden ? "hidden completely" : dock.taskbarAutoHidden ? "auto-hidden" : "left as you had it";
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state" data-tone="${dock.docked ? "ok" : ""}"><div class="tool-state-text"><small>Now</small><strong${dockRead ? "" : ' class="is-loading"'}>${!dockRead ? "Reading the sidebar state" : dock.docked ? `Docked · ${dock.edge === "right" ? "right" : "left"} edge · ${esc(dock.width)} dip` : "Not docked"}</strong><span>${dock.docked ? `The taskbar is ${taskbar}. Maximized windows stop at the sidebar.` : "The desktop work area is untouched."}</span></div><div class="tool-state-actions"><button class="btn${dock.docked ? "" : " primary"}" data-dock-toggle>${icon(dock.docked ? "close" : "dock_to_right")}${dock.docked ? "Undock" : "Dock the sidebar"}</button></div></section>
+      <div class="dock-page">
       <section class="dock-card">
-        <div class="dock-card-head"><h3>Docking</h3><div class="win-status" data-win-status data-tone="${dock.docked ? "ok" : ""}">${dock.docked ? `Docked to the ${esc(dock.edge)} edge. The taskbar is ${dock.taskbarWindowsHidden ? "hidden completely" : dock.taskbarAutoHidden ? "auto-hidden" : "left as you had it"}.` : "Not docked. The desktop work area is untouched."}</div></div>
-        <div class="dock-row"><button class="btn${dock.docked ? "" : " primary"}" data-dock-toggle>${icon(dock.docked ? "close" : "dock_to_right")}${dock.docked ? "Undock" : "Dock the sidebar"}</button><div class="dock-seg">${edges.map(([id, label]) => `<button class="${dock.edge === id ? "on" : ""}" data-dock-edge="${id}">${esc(label)}</button>`).join("")}</div></div>
+        <h3>Docking</h3>
+        <div class="dock-row"><span>Side</span><div class="dock-seg">${edges.map(([id, label]) => `<button class="${dock.edge === id ? "on" : ""}" data-dock-edge="${id}" aria-pressed="${dock.edge === id}">${esc(label)}</button>`).join("")}</div></div>
         <label class="dock-row"><span>Width</span><input type="range" min="48" max="480" step="4" value="${dock.width}" data-dock-width><code data-dock-width-out>${dock.width} dip</code></label>
         <label class="dock-slot"><input type="checkbox" data-dock-on-start${bar.dockOnStart === true ? " checked" : ""}>${icon("start")}<span>Dock when WinT starts</span></label>
         <label class="dock-slot"><input type="checkbox" data-dock-hide-taskbar${bar.hideTaskbar !== false ? " checked" : ""}>${icon("hide")}<span>Hide the Windows taskbar while the sidebar is docked</span></label>
-        <label class="dock-slot dock-slot-sub"><input type="checkbox" data-dock-hide-taskbar-completely${bar.hideTaskbarCompletely === true ? " checked" : ""}${bar.hideTaskbar === false ? " disabled" : ""}>${icon("visibility_off")}<span>Hide it completely, so notifications cannot slide it back in</span></label>
-        <p>Windows shrinks the desktop work area by this width, so maximized windows stop at the sidebar. Undocking or closing WinT puts the taskbar back exactly as it was.</p>
-        <p>Auto-hiding only slides the taskbar off the edge: Explorer brings it straight back over the rail whenever an app asks for attention with a notification. Hiding it completely takes its windows away instead, so nothing reveals it — not a notification, not the pointer, not the Windows key. If WinT ever stops responding while that is on, press Ctrl+Shift+Esc, find Windows Explorer and restart it; a sign-out or a reboot brings the taskbar back too.</p>
+        <label class="dock-slot dock-slot-sub" title="Nothing reveals it - not a notification, not the pointer, not the Windows key. If WinT stops responding while this is on, press Ctrl+Shift+Esc and restart Windows Explorer; signing out brings the taskbar back too."><input type="checkbox" data-dock-hide-taskbar-completely${bar.hideTaskbarCompletely === true ? " checked" : ""}${bar.hideTaskbar === false ? " disabled" : ""}>${icon("visibility_off")}<span>Hide it completely, so notifications cannot slide it back in</span></label>
       </section>
       <section class="dock-card dock-contents-card">
-        <div class="dock-card-title">${icon("view_sidebar")}<span><h3>Bar contents</h3><p>Choose which controls earn a place on the rail.</p></span></div>
+        <div class="dock-card-title">${icon("view_sidebar")}<span><h3>Bar contents</h3></span></div>
         <div class="dock-slots">${DOCK_SLOTS.map(([id, label, glyph]) => `<label class="dock-slot"><input type="checkbox" data-dock-slot="${id}"${bar.slots[id] !== false ? " checked" : ""}>${icon(glyph)}<span>${esc(label)}</span></label>`).join("")}</div>
         <label class="dock-slot"><input type="checkbox" data-dock-clock-seconds${bar.clockSeconds === true ? " checked" : ""}>${icon("timer")}<span>Show seconds on the clock</span></label>
       </section>
       <section class="dock-card dock-tools-card">
-        <div class="dock-card-title">${icon("build")}<span><h3>Tool shortcuts</h3><p>Each opens in its own window from a section above the bar controls.</p></span></div>
+        <div class="dock-card-title">${icon("build")}<span><h3>Tool shortcuts</h3></span></div>
         ${dockToolsHtml()}
       </section>
       <section class="dock-card">
-        <div class="dock-card-title">${icon("music_note")}<span><h3>Music player</h3><p>Control when the compact player appears below your tool shortcuts.</p></span></div>
+        <div class="dock-card-title">${icon("music_note")}<span><h3>Music player</h3></span></div>
         <div class="dock-choice-grid">
           ${[["always","Always","Keep the latest player ready; its app tag can start the app."],["playing","While playing","Show it only while Windows reports active playback."],["never","Never","Leave the music player off the sidebar."]].map(([id,title,note]) => `<label class="dock-choice${(bar.mediaMode || "playing") === id ? " on" : ""}"><input type="radio" name="dock-media" value="${id}" data-dock-media${(bar.mediaMode || "playing") === id ? " checked" : ""}><span>${icon(id === "always" ? "keep" : id === "playing" ? "graphic_eq" : "visibility_off")}<strong>${title}</strong><small>${note}</small></span></label>`).join("")}
         </div>
       </section>
       <section class="dock-card">
-        <div class="dock-card-title">${icon("palette")}<span><h3>Appearance</h3><p>Changes show on the sidebar straight away.</p></span></div>
+        <div class="dock-card-title">${icon("palette")}<span><h3>Appearance</h3></span></div>
         <div class="dock-choice-grid dock-size-choices">
           ${[["small",14,14,14,"Compact","14 px icons · 14 px text · 14 px tray"],["large",20,16,20,"Large","20 px icons · 16 px text · 20 px tray"]].map(([id,iconSize,textSize,trayIconSize,title,note]) => `<label class="dock-choice${bar.iconSize === iconSize && bar.textSize === textSize && (bar.trayIconSize || 14) === trayIconSize ? " on" : ""}"><input type="radio" name="dock-size" value="${id}" data-dock-preset data-icon-size="${iconSize}" data-text-size="${textSize}" data-tray-icon-size="${trayIconSize}"${bar.iconSize === iconSize && bar.textSize === textSize && (bar.trayIconSize || 14) === trayIconSize ? " checked" : ""}><span>${icon(id === "small" ? "density_small" : "density_large")}<strong>${title}</strong><small>${note}</small></span></label>`).join("")}
         </div>
@@ -380,11 +396,11 @@
           <label class="dock-row"><span>Tray icons</span><input type="range" min="10" max="24" step="1" value="${bar.trayIconSize || 14}" data-dock-size="trayIconSize"><code data-dock-size-out="trayIconSize">${bar.trayIconSize || 14} px</code></label>
         </div>
       </section>
-    </div>`);
+    </div></div>${foot("Every change here applies to the sidebar at once.")}</div>`);
     // Saving a checkbox or tool rebuilds this isolated page. Keep the user's
     // place instead of snapping back to the top after every live change.
     requestAnimationFrame(() => {
-      const scroller = host.querySelector(".win-tool-body");
+      const scroller = host.querySelector(".tool-main");
       if (scroller) scroller.scrollTop = scrollTop;
     });
   }
@@ -402,12 +418,15 @@
   });
   let dockToolQuery = "";
   let dockToolFilter = "common";
+  // Names for the shell's own tools, which this page's catalog does not hold,
+  // so the shortcuts still being read can be drawn by name.
+  const DOCK_SHELL_NAMES = { git: "Git", explorer: "Files", github: "GitHub", ports: "Processes and ports", "disk-space": "Disk space", dns: "DNS" };
   const DOCK_COMMON_TOOLS = ["git", "explorer", "github", "ports", "clipboard", "keep-awake", "focus-mode", "security-audit", "disk-space", "dns", "startup", "time-tracker"];
   function barTools() { return Array.isArray(bar.tools) ? bar.tools.filter((tool) => tool?.id) : []; }
   function dockToolsHtml() {
     if (!toolCatalog) window.__TAURI__?.event?.emit("sidebar:tool-catalog-request").catch(() => {});
     const chosen = barTools();
-    if (toolCatalog === null) return '<div class="dock-tool-loading">Reading the list of tools…</div>';
+    if (toolCatalog === null) return `<div class="dock-tool-loading">${skelRows(DOCK_COMMON_TOOLS.slice(0, 6).map((id) => catalog.find((x) => x.id === id)?.name || DOCK_SHELL_NAMES[id] || id))}</div>`;
     const selected = new Set(chosen.map((tool) => tool.id));
     const commonRank = (tool) => { const rank = DOCK_COMMON_TOOLS.indexOf(tool.id); return rank < 0 ? DOCK_COMMON_TOOLS.length : rank; };
     // Every tool is drawn, whichever tab is showing: a search looks through
@@ -476,13 +495,15 @@
    *  to guess what the shell allowed. */
   async function refreshDock() {
     dockKnown = true;
-    try { dock = await invoke("sidebar_state"); } catch (error) { return; }
+    try { dock = await invoke("sidebar_state"); dockRead = true; } catch (error) { return; }
     if (active === "sidebar") renderSidebar(catalog.find((x) => x.id === "sidebar"));
   }
   async function dockCall(command, args) {
     dockKnown = true;
     try {
-      dock = await work("sidebar", command === "sidebar_close" ? "Undocking the sidebar" : "Docking the sidebar", invoke(command, args));
+      dock = await work("sidebar", command === "sidebar_close" ? "Undocking the sidebar" : command === "sidebar_open" ? "Docking the sidebar" : "Changing the docked sidebar", invoke(command, args));
+      dockRead = true;
+      lastStatus = { tool: "sidebar", message: command === "sidebar_close" ? "Undocked. The taskbar is back as it was." : command === "sidebar_open" ? `Docked to the ${dock.edge === "right" ? "right" : "left"} edge.` : "Sidebar changed.", tone: "ok" };
     } catch (error) { return status(String(error), "bad"); }
     if (active === "sidebar") renderSidebar(catalog.find((x) => x.id === "sidebar"));
   }
@@ -565,7 +586,8 @@
   }
   function shotPick(id, binding) {
     shotSetRecording(null);
-    invoke("screenshot_binding_request", { id, binding }).catch(() => {});
+    lastStatus = { tool: "screenshot", message: binding ? `Asked Windows for ${binding.split("+").map(shotKeyName).join("+")}.` : "Shortcut removed.", tone: "" };
+    invoke("screenshot_binding_request", { id, binding }).catch((error) => status(String(error), "bad"));
     // Drawn straight away; the shell's answer redraws it with the real state.
     shotState.slots = shotState.slots.map((slot) => ({
       ...slot,
@@ -637,56 +659,24 @@
         ${slot.binding && !recording ? `<button type="button" class="shot-clear" data-shot-clear="${esc(slot.id)}" title="Remove this shortcut">${icon("close")}</button>` : ""}
         ${suggestions}${refused}</div>`;
     };
-    const slots = (edit) => shotState.slots.filter((slot) => slot.edit === edit).map(slotRow).join("") || '<div class="shot-unbound">Loading shortcuts…</div>';
+    const slots = (edit) => shotState.slots.filter((slot) => slot.edit === edit).map(slotRow).join("") || skelRows([edit ? "Edit shortcut" : "Clipboard shortcut"]);
     const usesPrintScreen = shotState.slots.some((slot) => String(slot.binding || "").split("+").includes("PrintScreen"));
-    host.innerHTML = header(tool, `<style>
-      .shot-page{max-width:760px;margin:0;padding:28px 24px;display:grid;gap:14px}
-      .shot-card{display:grid;grid-template-columns:auto 1fr auto;gap:6px 16px;padding:18px 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg1)}
-      .shot-card>.ms{font-size:28px;color:var(--accent);grid-row:span 2}
-      .shot-card strong{display:block;font-size:14px;margin-bottom:4px}
-      .shot-card>div>small{display:block;color:var(--dim);font-size:12.5px;line-height:1.45}
-      .shot-card>.btn{align-self:start}
-      .shot-slots{grid-column:2/-1;display:grid;gap:6px;margin-top:8px}
-      .shot-slot{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--bg2)}
-      .shot-slot.refused{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--red) 55%,transparent)}
-      .shot-slot-label{width:80px;font-size:12px;color:var(--dim2)}
-      .shot-binding{min-width:170px;min-height:28px;display:inline-flex;align-items:center;padding:3px 10px;border:1px solid var(--line);border-radius:7px;background:var(--bg1);color:var(--text);cursor:pointer}
-      .shot-binding:hover{border-color:var(--accent)}
-      .shot-slot.recording .shot-binding{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
-      .shot-waiting{font-size:12.5px;color:var(--accent);animation:shot-blink 1s ease-in-out infinite}
-      @keyframes shot-blink{50%{opacity:.45}}
-      .shot-clear{display:grid;place-items:center;width:26px;height:26px;border-radius:6px;color:var(--dim)}
-      .shot-clear:hover{background:var(--bg3);color:var(--text)}
-      .shot-clear .ms{font-size:16px}
-      .shot-combo{display:inline-flex;gap:3px}
-      .shot-page kbd{font:11.5px ui-monospace,Consolas,monospace;padding:2px 6px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;background:var(--bg2);color:var(--text)}
-      .shot-unbound{font-size:12px;color:var(--dim2)}
-      .shot-suggest{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 0 2px 88px}
-      .shot-suggest small{flex-basis:100%;font-size:12px;color:var(--dim)}
-      .shot-suggest button{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--bg1);cursor:pointer}
-      .shot-suggest button:hover{border-color:var(--accent)}
-      .shot-moves{font-size:11px;color:var(--amber)}
-      .shot-cancel{font-size:12px;color:var(--dim)}
-      .shot-refused{flex-basis:100%;display:flex;gap:6px;align-items:flex-start;padding:2px 0 2px 88px;font-size:12px;line-height:1.4;color:var(--red)}
-      .shot-refused .ms{font-size:15px}
-      .shot-note{color:var(--dim);font-size:12.5px;line-height:1.5}
-      .shot-option{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:6px 16px;padding:14px 20px;border:1px solid var(--line);border-radius:12px;background:var(--bg1);cursor:pointer}
-      .shot-option>.ms{font-size:24px;color:var(--accent)}
-      .shot-option strong{display:block;font-size:13.5px;margin-bottom:2px}
-      .shot-option small{display:block;color:var(--dim);font-size:12.5px;line-height:1.45}
-      .shot-option input{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
-      .shot-warn{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:12px;padding:12px 16px;border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--amber) 8%,var(--bg1));font-size:12.5px;line-height:1.45}
-      .shot-warn>.ms{color:var(--amber);font-size:22px}
-      @media (max-width:560px){.shot-card,.shot-warn{grid-template-columns:auto 1fr}.shot-card>.btn,.shot-warn .btn{grid-column:1/-1}.shot-slots{grid-column:1/-1}.shot-suggest,.shot-refused{padding-left:0}}
-    </style><div class="shot-page">
-      <section class="shot-card">${icon("screenshot_region")}<div><strong>Screenshot to the clipboard</strong><small>Drag over the part you want and let go - it is on the clipboard, ready to paste. A click without dragging takes the whole screen; Esc or a right-click cancels.</small></div><button class="btn" type="button" data-shot="clip">${icon("content_copy")}Take one</button><div class="shot-slots">${slots(false)}</div></section>
-      <section class="shot-card">${icon("edit")}<div><strong>Screenshot and edit</strong><small>The same drag, then the picture opens in an editor: crop it, point at things with arrows and circles, highlight, add text - then Copy or Save to Pictures\\Screenshots.</small></div><button class="btn" type="button" data-shot="edit">${icon("edit")}Take and edit</button><div class="shot-slots">${slots(true)}</div></section>
-      <label class="shot-option">${icon("zoom_in")}<div><strong>Magnifier while selecting</strong><small>A close-up of the pixels under the pointer follows it while you select, with the exact pixel framed, so an edge can be hit to the pixel.</small></div><input type="checkbox" data-shot-magnifier${shotState.magnifier !== false ? " checked" : ""}></label>
+    const clipKeys = shotState.slots.filter((slot) => !slot.edit && slot.binding && !slot.error).map((slot) => slot.binding.split("+").map(shotKeyName).join("+"));
+    const magnifier = shotState.magnifier !== false;
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main shot-page">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong${shotState.slots.length ? "" : ' class="is-loading"'}>${!shotState.slots.length ? "Reading shortcuts" : clipKeys.length ? esc(clipKeys.join(", ")) : "No shortcut set"}</strong><span>Drag over part of the screen and it is on the clipboard. A click takes the whole screen; Esc or a right-click cancels.</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-shot="clip">${icon("content_copy")}Take one</button><button class="btn" type="button" data-shot="edit" title="The same drag, then an editor to crop, add arrows, circles, highlights and text, and copy or save">${icon("edit")}Take and edit</button></div></section>
+      <h3 class="tool-heading">To the clipboard</h3>
+      <div class="shot-slots">${slots(false)}</div>
+      <h3 class="tool-heading">Take and edit</h3>
+      <div class="shot-slots">${slots(true)}</div>
+      <h3 class="tool-heading">While selecting</h3>
+      <div class="tool-options"><button type="button" class="${magnifier ? "on" : ""}" data-shot-magnifier aria-pressed="${magnifier}" title="A close-up of the pixels under the pointer, with the exact pixel framed">${icon("zoom_in")}Magnifier</button></div>
       ${usesPrintScreen && shotState.printScreenTaken ? `<section class="shot-warn">${icon("warning")}<span>Windows is set to open its own Snipping Tool on Print Screen. If Print Screen opens that instead of WinT, turn off <strong>Use the Print screen key to open screen capture</strong>.</span><button class="btn" type="button" data-shot-settings>${icon("open_in_new")}Open setting</button></section>` : ""}
-      <p class="shot-note">Click a shortcut to change it. Every shortcut works from anywhere, with WinT in front or not, and also shows under Settings → Hotkeys. Two programs cannot share a shortcut: whichever claims it first keeps it.</p>
-    </div>`);
+    </div>${foot("Click a shortcut, then press the keys. Every shortcut works from anywhere and also shows under Settings, Hotkeys.")}</div>`);
     for (const button of host.querySelectorAll("[data-shot]")) {
-      button.addEventListener("click", () => invoke("screenshot_start", { edit: button.dataset.shot === "edit", delayMs: 250 }).catch(() => {}));
+      button.addEventListener("click", () => invoke("screenshot_start", { edit: button.dataset.shot === "edit", delayMs: 250 })
+        .then(() => status(button.dataset.shot === "edit" ? "Screenshot to edit started." : "Screenshot started."))
+        .catch((error) => status(String(error), "bad")));
     }
     for (const button of host.querySelectorAll("[data-shot-record]")) {
       button.addEventListener("click", () => {
@@ -702,14 +692,17 @@
       button.addEventListener("click", () => shotPick(button.dataset.shotClear, ""));
     }
     host.querySelector("[data-shot-cancel]")?.addEventListener("click", () => { shotSetRecording(null); renderScreenshot(tool); });
-    host.querySelector("[data-shot-settings]")?.addEventListener("click", () => invoke("screenshot_open_print_screen_setting").catch(() => {}));
-    host.querySelector("[data-shot-magnifier]")?.addEventListener("change", (event) => {
-      const on = event.target.checked;
+    host.querySelector("[data-shot-settings]")?.addEventListener("click", () => invoke("screenshot_open_print_screen_setting").then(() => status("Opened the Print Screen setting.")).catch((error) => status(String(error), "bad")));
+    host.querySelector("[data-shot-magnifier]")?.addEventListener("click", () => {
+      const on = shotState.magnifier === false;
       shotState = { ...shotState, magnifier: on };
+      lastStatus = { tool: "screenshot", message: on ? "Magnifier on." : "Magnifier off.", tone: "ok" };
+      renderScreenshot(tool);
       // Saved by the backend, which answers with screenshot:bindings; a failed
-      // save puts the box back so it never claims a setting that did not stick.
-      invoke("screenshot_magnifier_set", { on }).catch(() => {
+      // save puts it back so it never claims a setting that did not stick.
+      invoke("screenshot_magnifier_set", { on }).catch((error) => {
         shotState = { ...shotState, magnifier: !on };
+        lastStatus = { tool: "screenshot", message: String(error), tone: "bad" };
         if (active === "screenshot" && host) renderScreenshot(tool);
       });
     });
@@ -813,7 +806,7 @@
     const script = document.createElement("script");
     script.src = "browser.js";
     script.onload = mount;
-    script.onerror = () => { node.innerHTML = '<div class="win-empty">Link Router could not load.</div>'; };
+    script.onerror = () => { node.innerHTML = '<div class="win-empty">Link router could not load.</div>'; };
     document.head.appendChild(script);
   }
 
@@ -1070,31 +1063,36 @@
       button.disabled = false;
     }
   }
-  /*
-  function renderHelp(tool){
-    const utility=(window.wintUtilTools?.catalog?.()||[]).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
-    const byId=(id)=>catalog.find((item)=>item.id===id);
-    const useful=[
-      byId('time-tracker'),byId('clipboard'),
-      {id:'disk-space',name:'Disk space',icon:'hard_drive',hint:'see what fills a drive and drill into folders'},
-      {id:'path-ping',name:'Path Ping',icon:'route',hint:'find latency and packet loss at every hop'},
-    ].filter(Boolean);
-    const developer=[
-      {id:'ports',name:'Processes and ports',icon:'lan',hint:'ports, processes, resource use, and termination'},
-      {id:'dns',name:'DNS',icon:'dns',hint:'lookups and resolver comparison'},
-      {id:'hosts',name:'Hosts File',icon:'edit_note',hint:'inspect and safely edit local hostname overrides'},
-      {id:'network',name:'Network',icon:'network_check',hint:'inspect live traffic and the processes behind it'},
-      byId('log-tail'),byId('lock-inspector'),
-    ].filter(Boolean);
-    const technical=catalog.filter((item)=>item.id!=='help'&&!['time-tracker','clipboard','log-tail','lock-inspector'].includes(item.id)).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
-    const cards=(items)=>items.map((item)=>`<button type="button" class="help-tool" data-help-tool="${esc(item.id)}" title="Open ${esc(item.name)}">${icon(item.icon)}<span><strong>${esc(item.name)}</strong><small>${esc(item.hint)}</small></span>${icon('arrow_forward')}</button>`).join('');
-    host.innerHTML=header(tool,`<div class="help-page"><section class="help-lead"><span>${icon('search')}</span><div><h2>Search is how you get anywhere</h2><p>Press <kbd>Ctrl</kbd> + <kbd>K</kbd> from any screen, or type <kbd>&gt;</kbd> while you are not editing a field. Start typing a tool, project, action, technology, port, or process.</p></div></section><div class="help-columns"><section class="help-panel"><header>${icon('manage_search')}<strong>How results work</strong></header><ul><li>An empty search only shows destinations you opened recently.</li><li>Typing searches names first, then descriptions and keywords.</li><li>Use <kbd>↑</kbd>/<kbd>↓</kbd> and <kbd>Enter</kbd>, or click a row.</li><li>Pinned tools sit in the rail on the left, under the sections.</li><li><kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>9</kbd> opens the matching pinned tool.</li><li>Type <kbd>kill</kbd> plus a process, PID, or port to find termination commands.</li></ul></section><section class="help-panel"><header>${icon('bolt')}<strong>Commands and destinations</strong></header><div class="help-command"><code>Rescan projects</code><span>Run the project scan again · F5</span></div><div class="help-command"><code>Toggle terminal panel</code><span>Show or hide docked terminals · Ctrl+`</span></div><div class="help-command"><code>Show / Remove …</code><span>Turn project filters on and off</span></div><div class="help-command"><code>Run / Terminal / Pull …</code><span>Project actions generated from scanned repositories</span></div><div class="help-command"><code>Kill …</code><span>Terminate a matching process from search</span></div><div class="help-command"><code>Home / Settings</code><span>The rail on the left lists every tool by section</span></div></section></div><section class="help-tools"><header><div>${icon('handyman')}<strong>Available tools</strong></div><small>${core.length+native.length+utility.length} tools · type any name in search</small></header><h3>Core</h3><div class="help-tool-grid">${cards(core)}</div><h3>Windows and diagnostics</h3><div class="help-tool-grid">${cards(native)}</div><h3>Encode, hash, time, and formats</h3><div class="help-tool-grid">${cards(utility)}</div></section></div>`);
-  }
-  */
+  // Event log in the tool layout. Every filter applies the moment it is
+  // changed; Follow re-reads every three seconds. The filters are mounted
+  // once, so the regex field keeps its caret while results arrive.
+  let eventSeq = 0;
+  let eventTextTimer = 0;
   function renderEvents(tool) {
-    host.innerHTML = header(tool, `<div class="event-toolbar"><div class="event-checks"><strong>Channels</strong>${['Application','System','Security'].map((x)=>`<label><input type="checkbox" data-event-channel value="${x}"${x!=='Security'?' checked':''}>${x}</label>`).join('')}</div><div class="event-checks"><strong>Levels</strong>${['Critical','Error','Warning','Information'].map((x)=>`<label><input type="checkbox" data-event-level value="${x}"${x!=='Information'?' checked':''}>${x==='Information'?'Info':x}</label>`).join('')}</div><label class="event-filter">${icon('filter_alt')}<input data-event-text placeholder="Regex filter provider, ID, or message"></label><button class="btn" data-win-refresh>${icon('refresh')}Read latest</button><button class="btn primary" data-event-stream>${icon('play_arrow')}Start</button></div><div class="event-presets"><span>Presets</span>${[['Unhandled exceptions','Unhandled exception|System\\.\\w+Exception'],['Win32 errors','0x[0-9A-Fa-f]{8}'],['Timeouts','timed out|ECONNREFUSED|Retrying'],['Access denied','Access is denied|0x80070005'],['Port collisions',':\\d{4,5}.*(?:bind|socket)']].map(([name,value])=>`<button data-event-preset="${esc(value)}">${esc(name)}</button>`).join('')}<button data-event-clear>${icon('delete_sweep')}Clear</button></div><div class="win-status event-status" data-win-status>Subscribed to Application and System · paused</div><div class="event-workspace"><section class="event-list"><header><span>Time</span><span>Level</span><span>Provider</span><span>ID</span><span>Channel</span></header><div data-event-results><div class="win-empty">Press Start to read the newest matching events.</div></div></section><aside class="event-detail" data-event-detail>${renderEventDetail()}</aside></div>`);
+    const presets = [['Unhandled exceptions','Unhandled exception|System\\.\\w+Exception'],['Win32 errors','0x[0-9A-Fa-f]{8}'],['Timeouts','timed out|ECONNREFUSED|Retrying'],['Access denied','Access is denied|0x80070005'],['Port collisions',':\\d{4,5}.*(?:bind|socket)']];
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main event-main">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong class="is-loading" data-event-now>Reading the newest events</strong><span data-event-note>${esc(eventFilterLine())}</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-event-stream>${icon('play_arrow')}Follow</button></div></section>
+      <div class="tool-options"><span>Channels</span>${['Application','System','Security'].map((x)=>`<label><input type="checkbox" data-event-channel value="${x}"${x!=='Security'?' checked':''}>${x}</label>`).join('')}<span>Levels</span>${['Critical','Error','Warning','Information'].map((x)=>`<label><input type="checkbox" data-event-level value="${x}"${x!=='Information'?' checked':''}>${x==='Information'?'Info':x}</label>`).join('')}<label class="event-filter">${icon('filter_alt')}<input data-event-text placeholder="Regex filter provider, ID, or message"></label></div>
+      <div class="tool-options"><span>Presets</span>${presets.map(([name,value])=>`<button type="button" data-event-preset="${esc(value)}">${esc(name)}</button>`).join('')}<button type="button" data-event-clear>${icon('delete_sweep')}Clear</button></div>
+      <div class="event-workspace"><section class="event-list"><header><span>Time</span><span>Level</span><span>Provider</span><span>ID</span><span>Channel</span></header><div data-event-results>${skelRows(['Newest matching events'])}</div></section><aside class="event-detail" data-event-detail>${renderEventDetail()}</aside></div>
+    </div>${foot('Reading the newest events')}</div>`);
+    // After this turn, so a pop-out's filters are in place before the read.
+    setTimeout(() => { if (active === "events" && host?.querySelector("[data-event-results]")) loadEvents(); }, 0);
   }
-
+  /** Which channels and levels are on, and the filter, in one line. */
+  function eventFilterLine() {
+    const pick = (selector, fallback) => { const on = host ? [...host.querySelectorAll(`${selector}:checked`)].map((x) => x.value === "Information" ? "Info" : x.value) : []; return on.length ? on.join(", ") : fallback; };
+    const text = host?.querySelector("[data-event-text]")?.value.trim();
+    return `${pick("[data-event-channel]", "Application, System")} · ${pick("[data-event-level]", "Critical, Error, Warning")}${text ? ` · matching ${text}` : ""}`;
+  }
+  function eventState(count) {
+    const now = host?.querySelector("[data-event-now]");
+    if (now && count !== undefined) { now.textContent = `${count} matching event${count === 1 ? "" : "s"}`; now.classList.remove("is-loading"); }
+    const note = host?.querySelector("[data-event-note]");
+    if (note) note.textContent = `${timer ? "Following · " : ""}${eventFilterLine()}`;
+    const button = host?.querySelector("[data-event-stream]");
+    if (button) { button.innerHTML = `${icon(timer ? "pause" : "play_arrow")}${timer ? "Pause" : "Follow"}`; button.classList.toggle("primary", !timer); }
+  }
   /** The one sentence under the controls: what the tracker is doing now. */
   function trackerLive() {
     if (!trackerStatus.enabled) return "Tracking is off - nothing is being recorded";
@@ -1207,21 +1205,31 @@
       })
       .catch(() => false);
   }
+  /** The line under the state: until when, and how long it has held. */
+  function awakeUntilLine() {
+    if (!awakeActive) return awakeSchedule.enabled ? awakeScheduleLine() : "Windows can dim, sleep and lock on its usual schedule.";
+    const until = awakeUntil ? `Until ${new Date(awakeUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Until you stop it";
+    return `${until}${awakeBySchedule ? " · started by the schedule" : ""}`;
+  }
   function renderKeepAwake(tool) {
     const flags = awakeFlags();
-    const log = awakeLog.length ? awakeLog.map((row) => `<div class="awake-log-row"><time>${esc(new Date(row.at || 0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }))}</time><span class="awake-log-dot ${row.tone}"></span><div><strong>${esc(row.title)}</strong><small>${esc(row.detail)}</small></div></div>`).join("") : '<div class="awake-empty">Your hold history will appear here.</div>';
-    host.innerHTML = header(tool, `<div class="awake-page">
-      <section class="awake-hero ${awakeActive ? "is-awake" : ""}"><div class="awake-orbit">${icon(awakeActive ? "coffee" : "bedtime")}</div><div class="awake-hero-copy"><small>${awakeActive ? "HOLDING" : "RELEASED"}</small><h2>${awakeActive ? "You’re bright-eyed and running" : "Power policy is in charge"}</h2><p>${awakeActive ? "Windows idle sleep is paused with the requirements below. The hold belongs to WinT itself — leave this tool, or close its window, and it keeps going until the timer runs out or you release it." : "Nothing held. Windows can dim, sleep, and lock on its usual schedule."}</p><div class="awake-clock"><strong data-awake-elapsed>${awakeElapsed()}</strong><span data-awake-remaining>${awakeActive ? awakeRemaining() : "idle"}</span><span class="awake-nudge-live" data-awake-nudges>${esc(awakeNudgeLine())}</span></div></div><button class="btn awake-main ${awakeActive ? "release" : "primary"}" data-awake-toggle>${icon(awakeActive ? "bedtime" : "coffee")}${awakeActive ? "Let it sleep" : "Keep awake"}</button></section>
-      <div class="awake-grid"><section class="awake-panel awake-flags"><header>${icon("flag")}<strong>Execution state flags</strong><small>${flags.length} selected</small></header>${[["system","memory","Keep the computer awake","Prevents idle sleep while work is running.",awakeSystem],["display","desktop_windows","Keep the display awake","Prevents the screen from dimming or turning off.",awakeDisplay],["away","cloud","Away mode","Keeps background media tasks available with the display off.",awakeAway]].map(([id,glyph,title,detail,on]) => `<button class="awake-flag ${on ? "on" : ""}" data-awake-flag="${id}" ${awakeActive ? "disabled" : ""}><span class="awake-check">${icon(on ? "check" : "")}</span>${icon(glyph)}<span><strong>${title}</strong><small>${detail}</small></span></button>`).join("")}</section>
-      <section class="awake-panel awake-presets"><header>${icon("bolt")}<strong>Quick presets</strong></header>${[["Long build","system","4 h",240],["Presenting","system + display","2 h",120],["Overnight transfer","system + away mode","8 h",480],["Attached debugger","system + display","Until stopped",0]].map(([name,flagsText,time,minutes]) => `<button data-awake-preset="${minutes}" data-awake-preset-name="${name}"><span>${icon(name === "Presenting" ? "cast" : name === "Overnight transfer" ? "cloud_upload" : name === "Attached debugger" ? "bug_report" : "build")}<span><strong>${name}</strong><small>${flagsText}</small></span></span><em>${time}${icon("arrow_forward")}</em></button>`).join("")}</section>
-      <section class="awake-panel awake-duration"><header>${icon("timer")}<strong>Auto-release</strong></header><div class="awake-segments">${[[0,"Until I stop it"],[30,"30 min"],[120,"2 h"],[480,"8 h"]].map(([minutes,label]) => `<button class="${awakeDuration === minutes ? "on" : ""}" data-awake-duration="${minutes}" ${awakeActive ? "disabled" : ""}>${label}</button>`).join("")}</div><p>A timed hold releases automatically—even if you leave this screen open.</p><div class="awake-call"><span>The call, as issued</span><button data-awake-copy>${icon("content_copy")}Copy</button><code>SetThreadExecutionState(ES_CONTINUOUS${flags.length ? ` | ${flags.join(" | ")}` : ""});</code></div></section>
-      <section class="awake-panel awake-schedule"><header>${icon("calendar_month")}<strong>Scheduled hours</strong><small>${awakeSchedule.enabled ? awakeDayWord().toLowerCase() : "off"}</small></header><button class="awake-flag ${awakeSchedule.enabled ? "on" : ""}" data-awake-schedule-toggle><span class="awake-check">${icon(awakeSchedule.enabled ? "check" : "")}</span>${icon("event_available")}<span><strong>Hold these hours by itself</strong><small>WinT takes the hold when the window opens and lets it go when it closes, every week. Release it by hand and it stays released until the next window. It starts with the requirements you have chosen here.</small></span></button>
-        <div class="awake-days">${AWAKE_DAY_ORDER.map((day) => `<button class="${(awakeSchedule.days || []).includes(day) ? "on" : ""}" data-awake-day="${day}" ${awakeSchedule.enabled ? "" : "disabled"}>${AWAKE_DAY_NAMES[day]}</button>`).join("")}</div>
-        <div class="awake-window"><label>From<input type="time" data-awake-from value="${esc(awakeClock(awakeSchedule.startMinute))}" ${awakeSchedule.enabled ? "" : "disabled"}></label><label>To<input type="time" data-awake-to value="${esc(awakeClock(awakeSchedule.endMinute))}" ${awakeSchedule.enabled ? "" : "disabled"}></label></div>
-        <div class="awake-segments">${[["1,2,3,4,5","Weekdays"],["0,6","Weekend"],["0,1,2,3,4,5,6","Every day"]].map(([days,label]) => `<button class="${String([...(awakeSchedule.days || [])].sort()) === days ? "on" : ""}" data-awake-days="${days}" ${awakeSchedule.enabled ? "" : "disabled"}>${label}</button>`).join("")}</div>
-        <p data-awake-schedule-note>${esc(awakeScheduleLine())}</p></section>
-      <section class="awake-panel awake-presence"><header>${icon("mouse")}<strong>Look present</strong><small>${awakeNudge ? "on" : "off"}</small></header><button class="awake-flag ${awakeNudge ? "on" : ""}" data-awake-nudge><span class="awake-check">${icon(awakeNudge ? "check" : "")}</span>${icon("mouse")}<span><strong>Nudge the pointer</strong><small>Moves the pointer one pixel and back, so chat apps and the lock screen stop counting you as idle. Skipped while you are actually typing.</small></span></button><div class="awake-segments">${[[60,"1 min"],[120,"2 min"],[240,"4 min"],[540,"9 min"]].map(([seconds,label]) => `<button class="${awakeNudgeSeconds === seconds ? "on" : ""}" data-awake-nudge-every="${seconds}" ${awakeNudge ? "" : "disabled"}>${label}</button>`).join("")}</div><p data-awake-nudge-note>${esc(awakeNudgeLine())}</p></section>
-      <section class="awake-panel awake-history"><header>${icon("history")}<strong>Hold log</strong><small>${awakeLog.length} events</small></header><div>${log}</div></section></div></div>`);
+    const log = awakeLog.length ? awakeLog.map((row) => `<div class="awake-log-row"><time>${esc(new Date(row.at || 0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }))}</time><span class="awake-log-dot ${row.tone}"></span><div><strong>${esc(row.title)}</strong><small>${esc(row.detail)}</small></div></div>`).join("") : '<div class="awake-empty">No holds yet.</div>';
+    const what = [awakeSystem && "computer", awakeDisplay && "display", awakeAway && "away mode"].filter(Boolean).join(", ");
+    const scheduleOff = awakeSchedule.enabled ? "" : " disabled";
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state" data-tone="${awakeActive ? "ok" : ""}"><div class="tool-state-text"><small>Now</small><strong>${awakeActive ? `Awake · ${esc(what)}` : "Not held"}</strong><span>${esc(awakeUntilLine())}${awakeActive ? ` · <span data-awake-remaining>${esc(awakeRemaining())}</span>` : ""}</span>${awakeActive ? `<span>Held for <b data-awake-elapsed>${awakeElapsed()}</b> · <span data-awake-nudges>${esc(awakeNudgeLine())}</span></span>` : ""}</div><div class="tool-state-actions"><button class="btn awake-main ${awakeActive ? "release" : "primary"}" data-awake-toggle>${icon(awakeActive ? "bedtime" : "coffee")}${awakeActive ? "Let it sleep" : "Keep awake"}</button></div></section>
+      <h3 class="tool-heading">Keep awake</h3>
+      <div class="tool-options">${[["system","memory","Computer","Prevents idle sleep while work is running.",awakeSystem],["display","desktop_windows","Display","Prevents the screen from dimming or turning off.",awakeDisplay],["away","cloud","Away mode","Keeps background media tasks available with the display off.",awakeAway]].map(([id,glyph,title,detail,on]) => `<button class="${on ? "on" : ""}" data-awake-flag="${id}" title="${esc(detail)}" aria-pressed="${on}">${icon(glyph)}${title}</button>`).join("")}</div>
+      <h3 class="tool-heading">For</h3>
+      <div class="tool-options">${[[0,"Until I stop it"],[30,"30 min"],[120,"2 h"],[480,"8 h"]].map(([minutes,label]) => `<button class="${awakeDuration === minutes ? "on" : ""}" data-awake-duration="${minutes}" aria-pressed="${awakeDuration === minutes}">${label}</button>`).join("")}<span>or a preset:</span>${[["Long build","computer · 4 h",240],["Presenting","computer and display · 2 h",120],["Overnight transfer","computer and away mode · 8 h",480],["Attached debugger","computer and display · until stopped",0]].map(([name,detail,minutes]) => `<button data-awake-preset="${minutes}" data-awake-preset-name="${name}" title="${esc(detail)}">${icon(name === "Presenting" ? "cast" : name === "Overnight transfer" ? "cloud_upload" : name === "Attached debugger" ? "bug_report" : "build")}${name}</button>`).join("")}</div>
+      <h3 class="tool-heading">Look present</h3>
+      <div class="tool-options"><button class="${awakeNudge ? "on" : ""}" data-awake-nudge aria-pressed="${awakeNudge}" title="Moves the pointer one pixel and back, so chat apps and the lock screen stop counting you as idle. Skipped while you are typing.">${icon("mouse")}Nudge the pointer</button>${[[60,"1 min"],[120,"2 min"],[240,"4 min"],[540,"9 min"]].map(([seconds,label]) => `<button class="${awakeNudgeSeconds === seconds ? "on" : ""}" data-awake-nudge-every="${seconds}"${awakeNudge ? "" : " disabled"}>every ${label}</button>`).join("")}</div>
+      <h3 class="tool-heading">Scheduled hours</h3>
+      <div class="tool-options awake-schedule"><button class="${awakeSchedule.enabled ? "on" : ""}" data-awake-schedule-toggle aria-pressed="${awakeSchedule.enabled}" title="WinT takes the hold when the window opens and lets it go when it closes. Released by hand, it stays released until the next window.">${icon("event_available")}Hold these hours</button>${AWAKE_DAY_ORDER.map((day) => `<button class="${(awakeSchedule.days || []).includes(day) ? "on" : ""}" data-awake-day="${day}"${scheduleOff}>${AWAKE_DAY_NAMES[day]}</button>`).join("")}${[["1,2,3,4,5","Weekdays"],["0,6","Weekend"],["0,1,2,3,4,5,6","Every day"]].map(([days,label]) => `<button class="${String([...(awakeSchedule.days || [])].sort()) === days ? "on" : ""}" data-awake-days="${days}"${scheduleOff}>${label}</button>`).join("")}<label>From<input type="time" data-awake-from value="${esc(awakeClock(awakeSchedule.startMinute))}"${scheduleOff}></label><label>To<input type="time" data-awake-to value="${esc(awakeClock(awakeSchedule.endMinute))}"${scheduleOff}></label></div>
+      <p class="tool-note" data-awake-schedule-note>${esc(awakeScheduleLine())}</p>
+      <h3 class="tool-heading">Hold log</h3>
+      <div class="tool-detail"><div class="awake-panel awake-history"><div>${log}</div></div><div class="awake-call"><span>The call, as issued</span><button data-awake-copy>${icon("content_copy")}Copy</button><code>SetThreadExecutionState(ES_CONTINUOUS${flags.length ? ` | ${flags.join(" | ")}` : ""});</code></div></div>
+    </div>${foot(awakeActive ? "Holding. The hold belongs to WinT and keeps going when this tool is closed." : "Ready", `<button type="button" class="tool-foot-btn" data-awake-power>${icon("open_in_new")}Windows power settings</button>`)}</div>`);
     startAwakeTimer();
   }
   /** Once a second while the page is showing: ask the backend where the hold
@@ -1261,6 +1269,7 @@
     awakeSchedule = schedule;
     try {
       applyAwakeStatus(await invoke("keep_awake_schedule_set", { schedule }));
+      status(schedule.enabled ? "Schedule saved." : "Scheduled hours off.", "ok");
     } catch (error) { status(String(error), "bad"); }
     // A redraw underneath a time field would take the caret with it; the
     // second-by-second tick keeps the summary line honest either way.
@@ -1279,6 +1288,7 @@
         reason,
       });
       applyAwakeStatus(state);
+      lastStatus = { tool: "keep-awake", message: !enabled ? "Released. Windows sleeps on its usual schedule." : minutes ? `Holding for ${minutes >= 60 ? `${Math.round(minutes / 6) / 10} h` : `${minutes} min`}.` : "Holding until you stop it.", tone: "ok" };
       if (active === "keep-awake") renderKeepAwake(catalog.find((x) => x.id === active));
     } catch (error) { status(String(error), "bad"); }
   }
@@ -1291,17 +1301,22 @@
   }
   function renderEventDetail(){const row=eventRows[eventSelected];if(!row)return '<div class="win-empty">Select an event to inspect its message and XML.</div>';return `<header><span class="event-level ${esc((row.level||'').toLowerCase())}">${esc(row.level||'Log')}</span><div><strong>${esc(row.provider)}</strong><small>${esc(row.channel)} · Event ${esc(row.id)} · ${esc(new Date(row.time).toLocaleString())}</small></div></header><div class="event-detail-tabs"><button class="${eventDetailTab==='message'?'on':''}" data-event-detail-tab="message">Message</button><button class="${eventDetailTab==='xml'?'on':''}" data-event-detail-tab="xml">XML</button></div><pre>${esc(eventDetailTab==='xml'?(row.xml||'XML unavailable'):(row.message||'No message'))}</pre>`;}
   async function loadEvents() {
+    if (!host?.querySelector("[data-event-text]")) return;
     const channels = [...host.querySelectorAll("[data-event-channel]:checked")].map((x) => x.value);
     const levels = [...host.querySelectorAll("[data-event-level]:checked")].map((x) => x.value);
     const text = host.querySelector("[data-event-text]").value.trim();
-    status("Reading newest events…");
+    const seq = ++eventSeq;
+    status(`Reading the newest events from ${channels.join(", ") || "no channel"}`);
     try {
       const rows = await work("event-log", "Reading Windows Event Log", invoke("event_log_query", { query: { channels, levels, text, limit: 200 } }));
+      // A filter changed while this was reading: its own read is the answer.
+      if (seq !== eventSeq || active !== "events") return;
       eventRows=rows;eventSelected=Math.min(eventSelected,Math.max(0,rows.length-1));const out = host.querySelector("[data-event-results]");
       out.innerHTML = rows.length ? rows.map((row,index) => `<button class="event-row${index===eventSelected?' on':''}" data-event-row="${index}" type="button"><time>${esc(new Date(row.time).toLocaleTimeString())}</time><span class="event-level ${esc((row.level || "").toLowerCase())}">${esc(row.level || "Log")}</span><strong>${esc(row.provider)}</strong><code>${esc(row.id)}</code><small>${esc(row.channel)}</small><p>${esc((row.message||'No message').split(/\r?\n/)[0])}</p></button>`).join("") : `<div class="win-empty">No events match.</div>`;
       const detail=host.querySelector('[data-event-detail]');if(detail)detail.innerHTML=renderEventDetail();
-      status(`${rows.length} matching event${rows.length === 1 ? "" : "s"}`, "ok");
-    } catch (error) { status(String(error), "bad"); }
+      eventState(rows.length);
+      status(`${rows.length} matching event${rows.length === 1 ? "" : "s"} · read ${new Date().toLocaleTimeString()}`, "ok");
+    } catch (error) { if (seq === eventSeq) status(String(error), "bad"); }
   }
   function renderHelp(tool){
     const utility=(window.wintUtilTools?.catalog?.()||[]).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
@@ -1316,11 +1331,11 @@
       github:{name:'GitHub',icon:'merge',hint:'pull requests, issues and Actions in one inbox'},
       explorer:{name:'Files',icon:'folder_open',hint:'browse a folder and filter by file type'},
       ports:{name:'Processes and ports',icon:'lan',hint:'ports, processes, resource use and safe kill'},
-      network:{name:'Network',icon:'network_check',hint:'live traffic and the process behind it'},
+      network:{name:'Connections',icon:'network_check',hint:'live traffic and the process behind it'},
       dns:{name:'DNS',icon:'dns',hint:'lookups and resolver comparison'},
-      hosts:{name:'Hosts File',icon:'edit_note',hint:'safely edit hostname overrides'},
-      'path-ping':{name:'Path Ping',icon:'route',hint:'latency and packet loss at every hop'},
-      'disk-space':{name:'Disk Space',icon:'hard_drive',hint:'see what fills a drive, drill into folders'},
+      hosts:{name:'Hosts file',icon:'edit_note',hint:'safely edit hostname overrides'},
+      'path-ping':{name:'Path ping',icon:'route',hint:'latency and packet loss at every hop'},
+      'disk-space':{name:'Disk space',icon:'hard_drive',hint:'see what fills a drive, drill into folders'},
     };
     const describe=(id)=>{
       const known=byId(id);
@@ -1328,23 +1343,23 @@
       const one=shellTools[id];
       return one?{id,...one}:null;
     };
-    // Grouped by the job somebody came to do, not by which part of WinT
-    // happens to implement it. The old headings split on that — "Core" held
-    // the network tools, and everything else fell into one "technical" heap,
-    // so the way to find a tool was to read all of it.
+    // The same sections, in the same order, as the rail on the left
+    // (NAV_SECTIONS in app.js). This page also runs in a tool window that
+    // cannot read app.js, so the list is mirrored here: keep the two in step.
     const groups=[
-      ['Your code','code_blocks',['overview','projects','git','github','explorer','cli']],
+      ['Home','home',['overview']],
+      ['Code','code',['projects','git','github','explorer','cli']],
       ['Network','lan',['ports','network','speed-test','dns','hosts','path-ping','browser','torrents']],
-      ['Inside Windows','settings_applications',['registry','system','events','log-tail','disk-space','disk-check','startup','lock-inspector','sidebar']],
-      ['Diagnose and protect','shield',['security-audit','stall-watch','health']],
-      ['Every day','bolt',['notepad','clipboard','focus-mode','keep-awake','time-tracker']],
+      ['Windows','grid_view',['registry','system','events','log-tail','disk-space','disk-check','startup','lock-inspector','sidebar']],
+      ['Health and fixes','health_and_safety',['security-audit','stall-watch','health','repair-audio','repair-gpu','repair-bounds','repair-net','repair-wifi','repair-radio','repair-usb','repair-shell','repair-spooler']],
+      ['Everyday','wb_sunny',['repair-swap','notepad','clipboard','screenshot','focus-mode','keep-awake','time-tracker']],
     ].map(([name,glyph,ids])=>({name,glyph,items:ids.map(describe).filter(Boolean)}));
     // A tool added to the catalog and never named above still has to show up,
     // or the help screen quietly stops listing part of the app.
     const placed=new Set(['help',...groups.flatMap((group)=>group.items.map((item)=>item.id))]);
     const rest=catalog.filter((item)=>!placed.has(item.id)).map((item)=>({id:item.id,name:item.name,icon:item.icon,hint:item.hint}));
     if(rest.length)groups.push({name:'More',glyph:'more_horiz',items:rest});
-    if(utility.length)groups.push({name:'Convert, encode and hash',glyph:'tag',items:utility});
+    if(utility.length)groups.push({name:'Convert',glyph:'swap_horiz',items:utility});
     const cards=(items)=>items.map((item)=>`<button type="button" class="help-tool" data-help-tool="${esc(item.id)}" title="Open ${esc(item.name)}">${icon(item.icon)}<span><strong>${esc(item.name)}</strong><small>${esc(item.hint)}</small></span>${icon('arrow_forward')}</button>`).join('');
     const rows=(items)=>items.map(([name,detail])=>`<div class="help-command"><code>${esc(name)}</code><span>${esc(detail)}</span></div>`).join('');
     const searchableCommands=rows([['<project>','Open that project'],['Run <project>','Run its detected start command; only offered when one is known'],['Terminal — <project>','Open a terminal in its folder'],['Pull <project>','Run git pull; only offered for Git projects'],['Rescan projects','Scan configured project folders again (F5)'],['Toggle terminal panel','Show or hide docked terminals (Ctrl+`)'],['Show / Remove <filter>','Turn a project filter on or off'],['Kill <process | PID | port>','Terminate a matching process']]);
@@ -1374,10 +1389,7 @@
     armed = ""; await loadRegistry();
   }
   function renderSystem(tool) {
-    const tabs=`<div class="system-tabs">${[['environment','route','Environment'],['locks','lock_person','Lock Inspector'],['logs','description','Log Tail']].map(([id,glyph,name])=>`<button class="${systemMode===id?'on':''}" data-system-mode="${id}">${icon(glyph)}${name}</button>`).join('')}</div>`;
-    if(systemMode==='locks'){host.innerHTML=header(tool,`${tabs}<div class="system-subtool"><div class="win-controls"><label class="grow">File or folder<input data-lock-path spellcheck="false" placeholder="Drop or paste a path"></label><button class="btn primary" data-lock-go>${icon('search')}Inspect locks</button></div><div class="win-status" data-win-status>Restart Manager will ask Windows which processes hold this path.</div><div data-lock-results></div></div>`);return;}
-    if(systemMode==='logs'){host.innerHTML=header(tool,`${tabs}<div class="system-subtool"><div class="win-controls"><label class="grow">Log file<input data-log-path spellcheck="false" placeholder="C:\\logs\\app.log"></label><label>Lines<input data-log-lines type="number" min="10" max="2000" value="300"></label><label class="grow">Filter<input data-log-filter placeholder="text or regular expression"></label><button class="btn primary" data-log-start>${icon('play_arrow')}Follow</button></div><div class="win-status" data-win-status>Choose a local text log to follow.</div><pre class="log-tail-output" data-log-output></pre></div>`);return;}
-    host.innerHTML = header(tool, `${tabs}<div class="system-env" data-system-results><div class="win-empty">Reading user and machine environment…</div></div>`);
+    host.innerHTML = header(tool, `<div class="system-env" data-system-results><div class="win-empty">Reading user and machine environment…</div></div>`);
     loadSystem();
   }
   async function loadSystem() {
@@ -1388,9 +1400,6 @@
       status(`${report.paths.length} PATH entries scanned`, bad ? "warn" : "ok");
     } catch (error) { status(String(error), "bad"); }
   }
-  /* Legacy draft kept out of execution while the structured renderer below is used.
-  function renderSystemEnvironment(){const root=host.querySelector('[data-system-results]');if(!root)return;const paths=systemReport.paths.filter((p)=>p.scope===systemScope),vars=systemReport.variables.filter((v)=>v.scope===systemScope),issues=paths.filter((p)=>p.status!=='ok');const selected=systemSelected==='Path'?{name:'Path',value:paths.map((p)=>p.value).join(';')}:(vars.find((v)=>v.name===systemSelected)||vars[0]);root.innerHTML=`<aside class="system-vars"><div class="system-scopes"><button class="${systemScope==='user'?'on':''}" data-system-scope="user">${icon('person')}User</button><button class="${systemScope==='machine'?'on':''}" data-system-scope="machine">${icon('computer')}Machine</button></div><button class="system-var ${systemSelected==='Path'?'on':''}" data-system-var="Path">${icon('route')}<span><strong>Path</strong><small>${paths.length} entries · ${issues.length} findings</small></span></button>${vars.map((v)=>`<button class="system-var ${systemSelected===v.name?'on':''}" data-system-var="${esc(v.name)}">${icon('data_object')}<span><strong>${esc(v.name)}</strong><small>${esc(v.value)}</small></span></button>`).join('')}<footer>${vars.length+1} variables in ${systemScope} scope</footer></aside><section class="system-path-panel"><header>${icon('route')}<strong>${systemScope==='user'?'User':'Machine'} PATH</strong><span>${paths.length} entries</span><i></i>${['missing','duplicate','unresolved'].map((kind)=>`<em class="path-${kind}">${paths.filter((p)=>p.status===kind).length} ${kind}</em>`).join('')}</header><div class="system-path-rows">${paths.map((p,index)=>`<div class="system-path-row path-${esc(p.status)}"><code>${index+1}</code>${icon(p.status==='ok'?'check_circle':p.status==='missing'?'folder_off':p.status==='duplicate'?'filter_none':'help')}<span><strong class="mono">${esc(p.value)}</strong>${p.detail?`<small>${icon('subdirectory_arrow_right')}${esc(p.detail)}</small>`:''}</span><em>${esc(p.status)}</em></div>`).join('')}</div></section><aside class="system-findings"><section><header>${icon('data_object')}<strong>${esc(selected?.name||'Variable')}</strong><small>${esc(systemScope)}</small></header><p class="mono">${esc(selected?.value||'')}</p></section><section class="findings"><header>${icon('rule')}<strong>Findings</strong><small>${issues.length}</small></header>${issues.length?issues.map((p)=>`<div>${icon(p.status==='missing'?'folder_off':p.status==='duplicate'?'filter_none':'help')}<span><strong>${esc(p.status)}</strong><small class="mono">${esc(p.value)} · ${esc(p.detail)}</small></span></div>`).join(''):'<div class="system-clean">${icon('check_circle')}No PATH findings in this scope.</div>'}</section></aside>`;}
-  */
   function renderSystemEnvironment(){
     const root=host.querySelector('[data-system-results]');if(!root)return;
     const paths=systemReport.paths.filter((p)=>p.scope===systemScope);
@@ -1402,15 +1411,190 @@
     const findingRows=issues.length?issues.map((p)=>{const glyph=p.status==='missing'?'folder_off':p.status==='duplicate'?'filter_none':'help';return `<div>${icon(glyph)}<span><strong>${esc(p.status)}</strong><small class="mono">${esc(p.value)} · ${esc(p.detail)}</small></span></div>`;}).join(''):`<div class="system-clean">${icon('check_circle')}No PATH findings in this scope.</div>`;
     root.innerHTML=`<aside class="system-vars"><div class="system-vars-actions"><button class="btn" data-win-refresh>${icon('refresh')}Scan again</button></div><div class="system-scopes"><button class="${systemScope==='user'?'on':''}" data-system-scope="user">${icon('person')}User</button><button class="${systemScope==='machine'?'on':''}" data-system-scope="machine">${icon('computer')}Machine</button></div><button class="system-var ${systemSelected==='Path'?'on':''}" data-system-var="Path">${icon('route')}<span><strong>Path</strong><small>${paths.length} entries · ${issues.length} findings</small></span></button>${varRows}<footer>${vars.length+1} variables in ${systemScope} scope</footer></aside><section class="system-path-panel"><header>${icon('route')}<strong>${systemScope==='user'?'User':'Machine'} PATH</strong><span>${paths.length} entries</span><i></i></header><div class="system-path-rows">${pathRows}</div></section><aside class="system-findings"><section><header>${icon('data_object')}<strong>${esc(selected.name)}</strong><small>${esc(systemScope)}</small></header><p class="mono">${esc(selected.value)}</p></section><section class="findings"><header>${icon('rule')}<strong>Findings</strong><small>${issues.length}</small></header>${findingRows}</section></aside>`;
   }
-  function renderRepair(tool) {
+  // The repairs, in the tool layout: what the repair would touch and how it
+  // stands now, the action next to it, the rows themselves, and a footer.
+  // Four of them act on one chosen target; the rest run as a whole.
+  const TARGET_REPAIRS = ["bounds", "wifi", "radio", "usb"];
+  // Named so the rows still being read are drawn in place as skeletons.
+  const REPAIR_PARTS = {
+    audio: ["Windows Audio", "Windows Audio Endpoint Builder"],
+    gpu: ["Display adapters", "Monitors"],
+    net: ["Flush resolver cache", "Reset Winsock catalog", "Clear ARP table", "Renew DHCP lease"],
+    shell: ["Windows Explorer", "Icon cache", "Thumbnail databases"],
+    spooler: ["Print Spooler", "Queued jobs"],
+    bounds: ["Open windows"],
+    wifi: ["Every connection on this machine", "Network adapters"],
+    radio: ["Network adapters", "Bluetooth devices"],
+    usb: ["USB devices"],
+  };
+  const REPAIR_READING = {
+    audio: "Reading audio services", gpu: "Reading display adapters", net: "Listing the reset steps",
+    shell: "Reading Explorer and its caches", spooler: "Reading the print queue", bounds: "Reading open windows",
+    wifi: "Reading network connections", radio: "Reading adapters and Bluetooth devices", usb: "Reading USB devices",
+  };
+  const REPAIR_IMPACT = {
+    audio: "Dependent audio services briefly stop.",
+    gpu: "The screen may blank for about a second.",
+    net: "Winsock reset may require a reboot.",
+    shell: "The taskbar and Explorer windows briefly close, and windows left off-screen come back.",
+    spooler: "Every queued print job will be removed.",
+    bounds: "The chosen window is moved back onto a screen.",
+    wifi: "The chosen connection drops for a few seconds. Windows asks for administrator once.",
+    radio: "The chosen device is disabled and enabled again.",
+    usb: "The chosen device is restarted by Plug and Play.",
+  };
+  const REPAIR_RELATED = { audio: ["swap"], gpu: ["bounds"], net: ["wifi"], wifi: ["net"], radio: ["usb", "wifi"], usb: ["radio"], bounds: ["shell"], shell: ["bounds"], spooler: [] };
+  let repairRows = null;
+  let repairBusy = "";
+  const repairResult = {};
+  function repairCount(count, word) { return `${count} ${word}${count === 1 ? "" : "s"}`; }
+  /** The large line in the state zone, and the one under it, from the rows. */
+  function repairNow(id, rows) {
+    const is = (row, word) => String(row.status || "").toLowerCase() === word;
+    if (id === "audio") {
+      const running = rows.filter((row) => is(row, "running")).length;
+      return [!rows.length ? "Not found" : running === rows.length ? "Running" : `${running} of ${rows.length} running`, rows.map((row) => `${row.name}: ${row.status}`).join(" · "), running === rows.length && rows.length ? "ok" : "warn"];
+    }
+    if (id === "gpu") {
+      const adapters = rows.filter((row) => row.detail !== "display endpoint");
+      return [`${repairCount(adapters.length, "adapter")}, ${repairCount(rows.length - adapters.length, "display")}`, adapters.map((row) => row.name).join(" · "), ""];
+    }
+    if (id === "net") return ["Ready", `${repairCount(rows.length, "step")}, run in order. ${REPAIR_IMPACT.net}`, ""];
+    if (id === "shell") {
+      const explorer = rows.find((row) => row.id === "explorer");
+      return [explorer ? `Explorer ${explorer.status}` : "Explorer not found", rows.filter((row) => row.id !== "explorer").map((row) => `${row.name} ${row.detail}`).join(" · "), explorer && is(explorer, "running") ? "ok" : "warn"];
+    }
+    if (id === "spooler") {
+      const service = rows.find((row) => row.id === "service");
+      const jobs = rows.length - (service ? 1 : 0);
+      return [service ? `${service.status} · ${repairCount(jobs, "queued job")}` : "Spooler not found", REPAIR_IMPACT.spooler, service && is(service, "running") ? (jobs ? "warn" : "ok") : "warn"];
+    }
+    if (id === "bounds") return [rows.length ? `${repairCount(rows.length, "window")} off-screen` : "Every window is on-screen", rows.length ? "Pick one to move it back into view." : "Nothing to recover.", rows.length ? "warn" : "ok"];
+    if (id === "wifi") {
+      const adapters = rows.filter((row) => row.id !== "all");
+      const up = adapters.filter((row) => is(row, "up")).length;
+      return [`${up} of ${repairCount(adapters.length, "connection")} up`, "Pick a connection, or every connection, to reset.", up ? "ok" : "warn"];
+    }
+    if (id === "radio") return [repairCount(rows.length, "device"), "Pick one to power-cycle it.", ""];
+    return [repairCount(rows.length, "USB device"), "Pick one to restart it.", ""];
+  }
+  function repairRowHtml(id, row, index) {
+    if (TARGET_REPAIRS.includes(id)) {
+      const busy = repairBusy === row.id;
+      return `<button type="button" class="target-row" data-target-id="${esc(row.id)}"${repairBusy ? " disabled" : ""}><span>${icon(busy ? "progress_activity" : "radio_button_unchecked")}<strong>${esc(row.name)}</strong><small>${esc(row.detail)}</small></span><em>${esc(busy ? "Running" : row.status)}</em></button>`;
+    }
+    const glyph = id === "net" ? "check_circle" : id === "shell" && row.id !== "explorer" ? "database" : id === "spooler" && row.id !== "service" ? "description" : id === "gpu" ? "monitor" : "settings_applications";
+    return `<div class="repair-state-row"><code>${id === "net" ? index + 1 : ""}</code>${icon(glyph)}<span><strong>${esc(row.name)}</strong><small class="mono">${esc(row.detail)}</small></span><em class="state-pill">${esc(row.status)}</em></div>`;
+  }
+  function repairEmpty(id) {
+    return id === "bounds" ? "Every visible window is already on-screen." : id === "wifi" ? "No physical network adapters were found on this machine." : TARGET_REPAIRS.includes(id) ? "No matching active devices were found." : "No matching services or devices were found.";
+  }
+  function renderRepair(tool, afterRun = false) {
     const row = repairTools.find((item) => `repair-${item[0]}` === active);
     if (!row) return;
-    const [id, , glyph, detail, action] = row;
-    const related = "";
-    host.innerHTML = header(tool, `<div class="repair-intro"><span>${icon(glyph)}</span><div><p>${esc(detail)}</p></div><code>${esc(id==='audio'?'Restart-Service':id==='gpu'?'D3DKMT / keybd_event':id==='net'?'4 ordered steps':id==='shell'?'Explorer + caches + windows':'Spooler + queue')}</code></div><div class="win-status" data-win-status>Inspecting current state…</div><div class="repair-designed" data-repair-state><div class="win-empty">Reading services and devices…</div></div><footer class="repair-action-bar"><span>${id==='gpu'?'The screen may blank for about a second.':id==='net'?'Winsock reset may require a reboot.':id==='shell'?'The taskbar and Explorer windows briefly close, and windows left off-screen come back.':id==='spooler'?'Every queued print job will be removed.':'Dependent audio services briefly stop.'}</span><button class="btn${armed === id ? " danger" : " primary"}" data-repair="${id}">${icon(armed === id ? "warning" : "play_arrow")}${esc(armed === id ? "Click again to confirm" : action)}</button></footer>`,related);
-    loadRepairOverview(id);
+    const [id, , , , action] = row;
+    const targeted = TARGET_REPAIRS.includes(id);
+    repairRows = null;
+    const refresh = `<button type="button" class="${targeted ? "btn" : "tool-foot-btn"}" data-win-refresh>${icon("refresh")}Inspect again</button>`;
+    const related = (REPAIR_RELATED[id] || []).map((other) => {
+      const match = repairTools.find((item) => item[0] === other);
+      return match ? `<button type="button" class="tool-foot-btn" data-related-tool="repair-${other}">${icon(match[2])}${esc(match[1])}</button>` : "";
+    }).join("");
+    const main = targeted ? refresh : `<button class="btn primary" type="button" data-repair="${id}"${repairBusy ? " disabled" : ""}>${icon("play_arrow")}${esc(action)}</button>`;
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state" data-repair-tone><div class="tool-state-text"><small>Now</small><strong class="is-loading" data-repair-now>${esc(REPAIR_READING[id])}</strong><span data-repair-note>${esc(REPAIR_IMPACT[id] || "")}</span></div><div class="tool-state-actions">${main}</div></section>
+      <h3 class="tool-heading">${targeted ? "Targets" : "What it touches"}</h3>
+      <div class="tool-detail"><div class="${targeted ? "target-list" : "repair-designed"}" data-repair-state>${skelRows(REPAIR_PARTS[id] || [])}</div>
+      <div data-repair-result>${repairResult[id] ? `<pre class="tool-result" data-tone="${repairResult[id].ok ? "ok" : "bad"}">${esc(repairResult[id].text)}</pre>` : ""}</div></div>
+    </div>${foot(REPAIR_READING[id], `${targeted ? "" : refresh}${related}`)}</div>`);
+    loadRepair(id, afterRun);
   }
-  async function loadRepairOverview(id){try{const rows=await invoke('repair_targets',{id});const target=host.querySelector('[data-repair-state]');if(!target)return;target.innerHTML=rows.length?rows.map((row,index)=>`<div class="repair-state-row"><code>${id==='net'?index+1:''}</code>${icon(id==='net'?'check_circle':id==='shell'&&row.id!=='explorer'?'database':id==='spooler'&&row.id!=='service'?'description':id==='gpu'?'monitor':'settings_applications')}<span><strong>${esc(row.name)}</strong><small class="mono">${esc(row.detail)}</small></span><em class="state-pill">${esc(row.status)}</em></div>`).join(''):'<div class="win-empty">No matching services or devices were found.</div>';status(`${rows.length} item${rows.length===1?'':'s'} inspected`,'ok');}catch(error){status(String(error),'bad');}}
+  function drawRepairRows(id) {
+    const list = host?.querySelector("[data-repair-state]");
+    if (!list || !repairRows || active !== `repair-${id}`) return;
+    list.innerHTML = repairRows.length ? repairRows.map((row, index) => repairRowHtml(id, row, index)).join("") : `<div class="win-empty">${repairEmpty(id)}</div>`;
+    const [now, note, tone] = repairNow(id, repairRows);
+    const strong = host.querySelector("[data-repair-now]");
+    if (strong) { strong.textContent = now; strong.classList.remove("is-loading"); }
+    const noteNode = host.querySelector("[data-repair-note]");
+    if (noteNode && note) noteNode.textContent = note;
+    const zone = host.querySelector("[data-repair-tone]");
+    if (zone) zone.dataset.tone = tone;
+  }
+  /** `quiet` keeps a repair's result in the footer while the rows are read
+   *  again after it. */
+  async function loadRepair(id, quiet = false) {
+    try {
+      const rows = await work(`repair-targets-${id}`, REPAIR_READING[id] || "Reading repair targets", invoke("repair_targets", { id }));
+      if (active !== `repair-${id}`) return;
+      repairRows = Array.isArray(rows) ? rows : [];
+      drawRepairRows(id);
+      if (!quiet) status(`${repairCount(repairRows.length, TARGET_REPAIRS.includes(id) ? "target" : "item")} inspected`, "ok");
+    } catch (error) {
+      if (active !== `repair-${id}`) return;
+      const strong = host?.querySelector("[data-repair-now]");
+      if (strong) { strong.textContent = "Could not read"; strong.classList.remove("is-loading"); }
+      const list = host?.querySelector("[data-repair-state]");
+      if (list) list.innerHTML = `<div class="win-empty">${esc(String(error))}</div>`;
+      status(String(error), "bad");
+    }
+  }
+  /** One confirmation for every repair, in WinT's own dialog. Without it the
+   *  repair does not run: a repair that runs unasked is worse than none. */
+  async function confirmRepair(title, message, confirmLabel, glyph, tone = "danger") {
+    if (!window.wintConfirm) { status("Could not ask before running the repair, so nothing was run.", "bad"); return false; }
+    return (await window.wintConfirm({ title, message, confirmLabel, tone, icon: glyph })) === true;
+  }
+  function showRepairResult(id, result) {
+    const text = result.ok ? (result.output || "Completed.") : (result.error || "Repair failed.");
+    repairResult[id] = { ok: result.ok, text };
+    const box = host?.querySelector("[data-repair-result]");
+    if (box && active === `repair-${id}`) box.innerHTML = `<pre class="tool-result" data-tone="${result.ok ? "ok" : "bad"}">${esc(text)}</pre>`;
+    status(text.split(/\r?\n/)[0], result.ok ? "ok" : "bad");
+  }
+  async function runTargetRepair(target) {
+    const id = active.replace("repair-", "");
+    if (repairBusy) return;
+    const row = repairRows?.find((item) => item.id === target);
+    const tool = repairTools.find((item) => item[0] === id);
+    if (!row || !tool) return;
+    if (!await confirmRepair(`${tool[1]}: ${row.name}?`, REPAIR_IMPACT[id] || "", tool[1], tool[2], id === "bounds" ? "accent" : "danger")) return;
+    repairBusy = target;
+    drawRepairRows(id);
+    status(id === "wifi" ? `Resetting ${row.name}` : `${tool[1]}: ${row.name}`);
+    try {
+      const result = await work(`repair-target-${id}`, id === "wifi" ? "Resetting the connection" : `${tool[1]}: ${row.name}`, invoke("repair_target_run", { id, target }));
+      repairBusy = "";
+      if (active !== `repair-${id}`) return;
+      if (result.ok) await loadRepair(id, true); else drawRepairRows(id);
+      showRepairResult(id, result);
+    } catch (error) {
+      repairBusy = "";
+      drawRepairRows(id);
+      status(String(error), "bad");
+    }
+  }
+  async function runRepair(id) {
+    if (repairBusy) return;
+    const tool = repairTools.find((x) => x[0] === id);
+    if (!tool) return;
+    if (!await confirmRepair(`${tool[4]}?`, REPAIR_IMPACT[id] || "", tool[4], tool[2])) return;
+    repairBusy = id;
+    const button = host?.querySelector(`[data-repair="${id}"]`);
+    if (button) button.disabled = true;
+    status(`${tool[1]}: running`);
+    try {
+      const result = await work(`repair-${id}`, `Running ${tool[1]}`, invoke("repair_run", { id }));
+      repairBusy = "";
+      repairResult[id] = { ok: result.ok, text: result.ok ? (result.output || "Completed.") : (result.error || "Repair failed.") };
+      status(repairResult[id].text.split(/\r?\n/)[0], result.ok ? "ok" : "bad");
+      if (active === `repair-${id}`) renderRepair(catalog.find((x) => x.id === active), true);
+    } catch (error) {
+      repairBusy = "";
+      if (button?.isConnected) button.disabled = false;
+      status(String(error), "bad");
+    }
+  }
   // Sound, in the new design: one column per side, Output | Input. Each side
   // holds its default device (volume, mute, live level), the devices to pick
   // from and the apps using it. The frame is drawn once and refreshes write
@@ -1439,7 +1623,7 @@
 <h3>Devices</h3><div class="snd-devices" data-snd-devices>${skeleton.repeat(2)}</div>
 <h3>${s.apps}</h3><div class="snd-apps" data-snd-apps><div class="snd-empty skel-text">Reading apps</div></div>
 </section>`;
-    host.innerHTML = header(tool, `<div class="nd snd"><div class="snd-cols">${SND_SIDES.map(column).join("")}</div><footer class="snd-foot"><span class="snd-dot"></span><span class="snd-status" data-win-status>Reading audio devices</span><span class="snd-gap"></span><button type="button" class="snd-btn" data-snd-test>${icon("play_arrow")}Play test sound</button><button type="button" class="snd-btn" data-related-tool="repair-audio">${icon("restart_alt")}Restart audio</button><button type="button" class="snd-btn quiet" data-snd-settings>${icon("open_in_new")}Windows settings</button></footer></div>`);
+    host.innerHTML = header(tool, `<div class="nd snd"><div class="snd-cols">${SND_SIDES.map(column).join("")}</div>${foot("Reading audio devices", `<button type="button" class="tool-foot-btn" data-snd-test>${icon("play_arrow")}Play test sound</button><button type="button" class="tool-foot-btn" data-related-tool="repair-audio">${icon("restart_alt")}Restart audio</button><button type="button" class="tool-foot-btn quiet" data-snd-settings>${icon("open_in_new")}Windows settings</button>`)}</div>`);
     loadAudioDevices();
     loadAudioApps();
     timer = setInterval(sndPoll, 100);
@@ -1609,16 +1793,6 @@
   async function sndShow(executable) {
     try { await work("audio-show", "Bringing the app to the front", invoke("media_focus", { sourceId: executable, launchTarget: null, title: null, artist: null })); }
     catch (error) { status(String(error), "bad"); }
-  }
-  function renderTargetRepair(tool){host.innerHTML=header(tool,`<div class="win-status" data-win-status>Inspecting this machine…</div><div class="target-list" data-target-list><div class="win-empty">Reading available targets…</div></div>`);loadRepairTargets();}
-  async function loadRepairTargets(){const id=active.replace("repair-","");try{const rows=await work(`repair-targets-${id}`,"Reading repair targets",invoke("repair_targets",{id}));host.querySelector("[data-target-list]").innerHTML=rows.length?rows.map((r)=>`<button class="target-row${armed===r.id?' armed':''}" data-target-id="${esc(r.id)}"><span>${icon(armed===r.id?'warning':'radio_button_unchecked')}<strong>${esc(r.name)}</strong><small>${esc(r.detail)}</small></span><em>${esc(armed===r.id?'Click again to confirm':r.status)}</em></button>`).join(''):`<div class="win-empty">${id==='bounds'?'Every visible window is already on-screen.':id==='wifi'?'No physical network adapters were found on this machine.':'No matching active devices were found.'}</div>`;status(`${rows.length} target${rows.length===1?'':'s'} found`,rows.length?'ok':'');}catch(error){status(String(error),'bad');}}
-  async function runTargetRepair(target){const id=active.replace('repair-','');if(armed!==target){armed=target;await loadRepairTargets();return status('Review the selected item, then click it again to confirm.','warn');}const result=await work(`repair-target-${id}`,id==='wifi'?'Resetting the connection':`Running ${id} repair`,invoke('repair_target_run',{id,target}));armed='';if(!result.ok)return status(result.error||'Repair failed.','bad');await loadRepairTargets();status(result.output||'Completed.','ok');}
-  async function runRepair(id) {
-    if (armed !== id) { armed = id; renderRepair(catalog.find((x) => x.id === active)); status("Review the impact, then click the same action again.", "warn"); return; }
-    status("Running repair…");
-    const result = await work(`repair-${id}`, `Running ${repairTools.find((x) => x[0] === id)?.[1] || "repair"}`, invoke("repair_run", { id }));
-    armed = ""; renderRepair(catalog.find((x) => x.id === active));
-    status(result.ok ? (result.output || "Repair completed.") : (result.error || "Repair failed."), result.ok ? "ok" : "bad");
   }
   // ---- Disk Check -------------------------------------------------------
   // chkdsk is a good tool with a terrible readout: one line, rewritten in
@@ -1864,20 +2038,57 @@
     if (active === "disk-check" && host) renderDiskCheck(catalog.find((item) => item.id === "disk-check"));
   }
 
+  // Log tail and Lock inspector in the tool layout. The inputs are drawn once
+  // when the tool opens and every reading is written into the page around
+  // them, so a path half typed never loses its caret.
+  let logLast = { path: "", lines: [], size: 0 };
+  function logName(path) { return String(path || "").split(/[\\/]/).filter(Boolean).pop() || path; }
   function renderLogTail(tool) {
-    host.innerHTML = header(tool, `<div class="win-controls"><label class="grow">Log file<input data-log-path spellcheck="false" placeholder="C:\\logs\\app.log"></label><label>Lines<input data-log-lines type="number" min="10" max="2000" value="300"></label><label class="grow">Filter<input data-log-filter placeholder="text or regular expression"></label><button class="btn primary" data-log-start>${icon("play_arrow")} Start</button></div><div class="win-status" data-win-status>Choose a local text log to follow.</div><pre class="log-tail-output" data-log-output></pre>`);
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong data-log-now>Not following</strong><span data-log-note>Choose a local text log to follow.</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-log-start>${icon("play_arrow")}Follow</button></div></section>
+      <div class="win-controls tool-options-fields"><label class="grow">Log file<input data-log-path spellcheck="false" placeholder="C:\\logs\\app.log"></label><label>Lines<input data-log-lines type="number" min="10" max="2000" value="300"></label><label class="grow">Filter<input data-log-filter placeholder="text or regular expression"></label></div>
+      <div class="tool-detail"><pre class="log-tail-output" data-log-output></pre></div>
+    </div>${foot("Choose a local text log to follow.", `<button type="button" class="tool-foot-btn" data-win-refresh>${icon("refresh")}Read now</button><button type="button" class="tool-foot-btn" data-related-tool="lock-inspector">${icon("lock_open")}Lock inspector</button>`)}</div>`);
+  }
+  /** The state zone: following or not, and which file. */
+  function logState() {
+    const now = host?.querySelector("[data-log-now]");
+    const note = host?.querySelector("[data-log-note]");
+    const button = host?.querySelector("[data-log-start]");
+    if (now) now.textContent = timer ? `Following ${logName(logLast.path)}` : logLast.path ? `Paused on ${logName(logLast.path)}` : "Not following";
+    if (note) note.textContent = logLast.path ? `${logLast.path} · ${(logLast.size / 1024).toFixed(1)} KB` : "Choose a local text log to follow.";
+    if (button) { button.innerHTML = `${icon(timer ? "pause" : "play_arrow")}${timer ? "Pause" : "Follow"}`; button.classList.toggle("primary", !timer); }
+  }
+  /** The filter applies to the lines already read, as it is typed. */
+  function drawLogLines() {
+    const out = host?.querySelector("[data-log-output]");
+    if (!out) return 0;
+    const filter = host.querySelector("[data-log-filter]")?.value || "";
+    let rows = logLast.lines;
+    if (filter) { try { const re = new RegExp(filter, "i"); rows = rows.filter((line) => re.test(line)); } catch { rows = rows.filter((line) => line.toLowerCase().includes(filter.toLowerCase())); } }
+    const atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
+    out.textContent = rows.join("\n");
+    if (atEnd || timer) out.scrollTop = out.scrollHeight;
+    return rows.length;
   }
   async function loadLogTail() {
-    const path=host.querySelector("[data-log-path]").value.trim(); if(!path)return status("Enter a log file path.","warn");
-    const lines=Number(host.querySelector("[data-log-lines]").value)||300; const filter=host.querySelector("[data-log-filter]").value;
-    try { const result=await work("log-tail",`Reading ${path}`,invoke("log_tail",{path,lines})); let rows=result.lines;
-      if(filter){try{const re=new RegExp(filter,"i");rows=rows.filter((line)=>re.test(line));}catch{rows=rows.filter((line)=>line.toLowerCase().includes(filter.toLowerCase()));}}
-      host.querySelector("[data-log-output]").textContent=rows.join("\n"); host.querySelector("[data-log-output]").scrollTop=host.querySelector("[data-log-output]").scrollHeight;
-      status(`${rows.length} lines shown · ${(result.size/1024).toFixed(1)} KB`,"ok");
-    } catch(error){status(String(error),"bad");}
+    const path = host.querySelector("[data-log-path]")?.value.trim();
+    if (!path) return status("Enter a log file path.", "warn");
+    const lines = Number(host.querySelector("[data-log-lines]")?.value) || 300;
+    try {
+      const result = await work("log-tail", `Reading ${logName(path)}`, invoke("log_tail", { path, lines }));
+      logLast = { path, lines: result.lines || [], size: result.size || 0 };
+      const shown = drawLogLines();
+      logState();
+      status(`${shown} lines shown · ${(logLast.size / 1024).toFixed(1)} KB`, "ok");
+    } catch (error) { status(String(error), "bad"); }
   }
   function renderLockInspector(tool) {
-    host.innerHTML=header(tool,`<div class="win-controls"><label class="grow">File or folder<input data-lock-path spellcheck="false" placeholder="C:\\code\\project\\target"></label><button class="btn primary" data-lock-go>${icon("search")} Inspect</button></div><div class="win-status" data-win-status>Restart Manager will ask Windows which processes hold this path.</div><div data-lock-results></div>`);
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="tool-main">
+      <section class="tool-state"><div class="tool-state-text"><small>Now</small><strong data-lock-now>No path inspected</strong><span data-lock-note>Restart Manager asks Windows which processes hold a file or folder.</span></div><div class="tool-state-actions"><button class="btn primary" type="button" data-lock-go>${icon("search")}Inspect</button></div></section>
+      <div class="win-controls tool-options-fields"><label class="grow">File or folder<input data-lock-path spellcheck="false" placeholder="C:\\code\\project\\target"></label></div>
+      <div class="tool-detail" data-lock-results></div>
+    </div>${foot("Enter a file or folder, then Inspect.", `<button type="button" class="tool-foot-btn" data-related-tool="ports">${icon("lan")}Processes and ports</button>`)}</div>`);
   }
   function renderClipboard(tool) {
     const rows = readClips();
@@ -1887,11 +2098,11 @@
     if (selected) clipboardSelected = selected.id;
     const count = (kind) => rows.filter((row) => kind === "all" || row.kind === kind).length;
     const kinds = [["all","All","select_all"],["text","Text","notes"],["links","Links","link"],["code","Code","code"],["images","Images","image"]];
-    host.innerHTML = header(tool, `<div class="clipboard-toolbar"><button class="btn primary" data-clip-capture>${icon("content_paste")}Capture current clipboard</button><button class="btn danger" data-clip-clear>${icon("delete")}Forget unpinned</button><span>Everything copied while WinT runs is recorded here, whether or not this tool is open. Pinned entries are kept until you forget them.</span></div><div class="clipboard-workspace">
+    host.innerHTML = header(tool, `<div class="tool-layout"><div class="clipboard-toolbar"><button class="btn primary" data-clip-capture>${icon("content_paste")}Capture current clipboard</button><button class="btn danger" data-clip-clear>${icon("delete")}Forget unpinned</button></div><div class="clipboard-workspace">
       <aside class="clipboard-kinds"><h3>Kinds</h3>${kinds.map(([id,label,glyph])=>`<button class="${clipboardKind===id?'on':''}" data-clip-kind="${id}">${icon(glyph)}<strong>${label}</strong><small>${count(id)}</small></button>`).join("")}</aside>
       <section class="clipboard-list"><header><strong>${clipboardKind === 'all' ? 'All clips' : clipboardKind}</strong><button class="${clipboardPinnedOnly?'on':''}" data-clip-pinned>${icon("push_pin")}Pinned only</button><small>${visible.length} of ${rows.length} entries</small></header><div>${visible.length ? visible.map((row)=>`<button class="clipboard-row${row.id===clipboardSelected?' on':''}" data-clip-row="${esc(row.id)}">${row.kind === 'images' ? `<img src="${esc(row.dataUrl)}" alt="">` : icon(clipIcon(row.kind))}<span><strong>${row.kind === 'images' ? `${esc(row.width || '?')} × ${esc(row.height || '?')} ${esc(row.mime || 'image')}` : esc(row.text.replace(/\s+/g,' ').slice(0,160))}</strong><small>${esc(new Date(row.time).toLocaleString())} · ${row.kind === 'images' ? `${Math.round((row.size || 0) / 1024)} KB` : `${row.text.length} characters`}</small></span>${row.pinned?icon('push_pin'):''}</button>`).join('') : `<div class="win-empty">${rows.length ? 'No clips match this view.' : 'Copy something to start a private local history.'}</div>`}</div></section>
       <aside class="clipboard-detail">${selected ? `<header>${icon(clipIcon(selected.kind))}<strong>Entry</strong><small>${esc(selected.kind)}</small></header>${selected.kind === 'images' ? `<div class="clipboard-image-preview"><img src="${esc(selected.dataUrl)}" alt="Clipboard image"></div>` : `<pre>${esc(selected.text)}</pre>`}<dl><dt>Captured</dt><dd>${esc(new Date(selected.time).toLocaleString())}</dd><dt>Size</dt><dd>${selected.kind === 'images' ? `${esc(selected.width)} × ${esc(selected.height)} · ${Math.round((selected.size || 0) / 1024)} KB` : `${selected.text.length} characters`}</dd><dt>Format</dt><dd>${esc(selected.mime || 'text/plain')}</dd><dt>Store</dt><dd>local · up to 250 entries</dd></dl><footer><button class="btn primary" data-clip-copy>${icon('content_copy')}Copy back</button><button class="btn" data-clip-pin>${icon('push_pin')}${selected.pinned?'Unpin':'Pin'}</button><button class="btn danger" data-clip-forget>${icon('delete')}Forget</button></footer>` : '<div class="win-empty">Select an entry to inspect it.</div>'}</aside>
-    </div>`);
+    </div>${foot(`${rows.length} ${rows.length === 1 ? "entry" : "entries"} · recorded while WinT runs, whether or not this tool is open`)}</div>`);
   }
   // The listener already records every copy; this is for the case where the
   // clipboard was filled before WinT started, or by an app that replaced its
@@ -1915,12 +2126,16 @@
         : await invoke("clipboard_forget", { id: row.id });
       setClips(rows);
       if (action === "forget") clipboardSelected = clipboardRows[0]?.id || "";
+      lastStatus = { tool: "clipboard", message: action === "forget" ? "Entry forgotten." : row.pinned ? "Entry unpinned." : "Entry pinned.", tone: "ok" };
       renderClipboard(catalog.find((item) => item.id === "clipboard"));
     } catch (error) { status(String(error), "bad"); }
   }
   async function clearClips() {
-    if (armed !== "clips") { armed = "clips"; return status("Click again to forget every unpinned entry.", "warn"); }
-    armed = "";
+    if (!window.wintConfirm) return status("Could not ask before forgetting, so nothing was forgotten.", "bad");
+    const unpinned = clipboardRows.filter((row) => !row.pinned).length;
+    if (!unpinned) return status("There are no unpinned entries to forget.", "warn");
+    const answer = await window.wintConfirm({ title: "Forget unpinned entries?", message: `${unpinned} unpinned ${unpinned === 1 ? "entry is" : "entries are"} deleted from this PC. Pinned entries stay.`, confirmLabel: "Forget", tone: "danger", icon: "delete" });
+    if (answer !== true) return;
     try {
       setClips(await invoke("clipboard_clear"));
       clipboardSelected = clipboardRows[0]?.id || "";
@@ -1928,8 +2143,28 @@
       status("Unpinned entries forgotten.", "ok");
     } catch (error) { status(String(error), "bad"); }
   }
-  async function inspectLocks(){const path=host.querySelector("[data-lock-path]").value.trim();if(!path)return status("Enter a file or folder path.","warn");status("Asking Restart Manager…");
-    try{const rows=await work("lock-inspect",`Inspecting locks on ${path}`,invoke("lock_inspect",{path}));host.querySelector("[data-lock-results]").innerHTML=rows.length?`<table class="win-table"><thead><tr><th>Process</th><th>PID</th><th>Service</th><th>Restartable</th></tr></thead><tbody>${rows.map((r)=>`<tr><td>${esc(r.name||"Unknown")}</td><td class="mono">${esc(r.pid)}</td><td>${esc(r.service||"—")}</td><td>${r.restartable?"yes":"no"}</td></tr>`).join("")}</tbody></table>`:`<div class="win-empty">Windows reports no process holding this path.</div>`;status(`${rows.length} locking process${rows.length===1?"":"es"}`,rows.length?"warn":"ok");}catch(error){status(String(error),"bad");}}
+  async function inspectLocks() {
+    const path = host.querySelector("[data-lock-path]")?.value.trim();
+    if (!path) return status("Enter a file or folder path.", "warn");
+    const results = host.querySelector("[data-lock-results]");
+    const now = host.querySelector("[data-lock-now]");
+    const note = host.querySelector("[data-lock-note]");
+    if (results) results.innerHTML = skelRows([`Processes holding ${logName(path)}`]);
+    if (now) { now.textContent = `Inspecting ${logName(path)}`; now.classList.add("is-loading"); }
+    status(`Asking Restart Manager about ${path}`);
+    try {
+      const rows = await work("lock-inspect", `Inspecting locks on ${path}`, invoke("lock_inspect", { path }));
+      if (active !== "lock-inspector") return;
+      if (results) results.innerHTML = rows.length ? `<table class="win-table"><thead><tr><th>Process</th><th>PID</th><th>Service</th><th>Restartable</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.name || "Unknown")}</td><td class="mono">${esc(r.pid)}</td><td>${esc(r.service || "—")}</td><td>${r.restartable ? "yes" : "no"}</td></tr>`).join("")}</tbody></table>` : `<div class="win-empty">Windows reports no process holding this path.</div>`;
+      if (now) { now.textContent = rows.length ? `${rows.length} process${rows.length === 1 ? "" : "es"} hold it` : "Nothing holds it"; now.classList.remove("is-loading"); }
+      if (note) note.textContent = path;
+      status(`${rows.length} locking process${rows.length === 1 ? "" : "es"}`, rows.length ? "warn" : "ok");
+    } catch (error) {
+      if (results) results.innerHTML = "";
+      if (now) { now.textContent = "Could not inspect"; now.classList.remove("is-loading"); }
+      status(String(error), "bad");
+    }
+  }
   function click(event) {
     const helpTool=event.target.closest('[data-help-tool]');if(helpTool){window.wintShell?.openTool(helpTool.dataset.helpTool);return;}
     const cliCopy=event.target.closest('[data-cli-copy]');if(cliCopy){window.wintCopy.copy(cliCopy.dataset.cliCopy,cliCopy).catch(()=>{});return;}
@@ -1949,11 +2184,11 @@
     if(event.target.closest("[data-snd-settings]"))return sndSettings();
     const sndShowBtn=event.target.closest("[data-snd-show]");if(sndShowBtn)return sndShow(sndShowBtn.dataset.sndShow);
     const related=event.target.closest("[data-related-tool]");if(related){window.wintShell?.openTool(related.dataset.relatedTool);return;}
-    if (event.target.closest("[data-win-refresh]")) return active === "events" ? loadEvents() : active === "registry" ? (regMode === "watch" ? pollRegistry() : loadRegistry()) : active === "system" ? (systemMode === "environment" ? loadSystem() : systemMode === "locks" ? inspectLocks() : loadLogTail()) : active === "log-tail" ? loadLogTail() : active === "lock-inspector" ? inspectLocks() : render();
+    if (event.target.closest("[data-win-refresh]")) return active === "events" ? loadEvents() : active === "registry" ? (regMode === "watch" ? pollRegistry() : loadRegistry()) : active === "system" ? loadSystem() : active === "log-tail" ? loadLogTail() : active === "lock-inspector" ? inspectLocks() : render();
     if (event.target.closest("[data-tracker-toggle]")) return setTrackerEnabled(!trackerStatus.enabled);
     if (event.target.closest("[data-awake-toggle]")) return setKeepAwake(!awakeActive, awakeDuration);
-    const awakeFlag=event.target.closest("[data-awake-flag]");if(awakeFlag&&!awakeActive){const id=awakeFlag.dataset.awakeFlag;if(id==="system"){awakeSystem=!awakeSystem;if(!awakeSystem)awakeAway=false;}if(id==="display")awakeDisplay=!awakeDisplay;if(id==="away"){awakeAway=!awakeAway;if(awakeAway)awakeSystem=true;}return renderKeepAwake(catalog.find((x)=>x.id===active));}
-    const awakeDurationButton=event.target.closest("[data-awake-duration]");if(awakeDurationButton&&!awakeActive){awakeDuration=Number(awakeDurationButton.dataset.awakeDuration);return renderKeepAwake(catalog.find((x)=>x.id===active));}
+    const awakeFlag=event.target.closest("[data-awake-flag]");if(awakeFlag){const id=awakeFlag.dataset.awakeFlag;if(id==="system"){awakeSystem=!awakeSystem;if(!awakeSystem)awakeAway=false;}if(id==="display")awakeDisplay=!awakeDisplay;if(id==="away"){awakeAway=!awakeAway;if(awakeAway)awakeSystem=true;}if(awakeActive){return setKeepAwake(true,awakeUntil?Math.max(1,Math.ceil((awakeUntil-Date.now())/60000)):0);}return renderKeepAwake(catalog.find((x)=>x.id===active));}
+    const awakeDurationButton=event.target.closest("[data-awake-duration]");if(awakeDurationButton){awakeDuration=Number(awakeDurationButton.dataset.awakeDuration);if(awakeActive)return setKeepAwake(true,awakeDuration);return renderKeepAwake(catalog.find((x)=>x.id===active));}if(event.target.closest("[data-awake-power]")){invoke("sidebar_open_settings",{page:"power"}).then(()=>status("Opened Windows power settings.","ok")).catch((error)=>status(String(error),"bad"));return;}
     if(event.target.closest("[data-awake-schedule-toggle]"))return saveAwakeSchedule({enabled:!awakeSchedule.enabled});
     const awakeDay=event.target.closest("[data-awake-day]");if(awakeDay){const day=Number(awakeDay.dataset.awakeDay);const days=(awakeSchedule.days||[]).includes(day)?awakeSchedule.days.filter((x)=>x!==day):[...(awakeSchedule.days||[]),day].sort();return saveAwakeSchedule({days});}
     const awakeDays=event.target.closest("[data-awake-days]");if(awakeDays)return saveAwakeSchedule({days:awakeDays.dataset.awakeDays.split(",").map(Number)});
@@ -1977,7 +2212,7 @@
     const clipCopy=event.target.closest('[data-clip-copy]');if(clipCopy){const row=readClips().find((item)=>item.id===clipboardSelected);if(!row)return;if(row.kind==='images'){const blob=dataUrlBlob(row.dataUrl);navigator.clipboard.write([new ClipboardItem({[blob.type]:blob})]).then(()=>window.wintCopy.feedback(clipCopy,true)).catch(()=>window.wintCopy.feedback(clipCopy,false));}else window.wintCopy.copy(row.text,clipCopy).catch(()=>{});return;}
     if(event.target.closest('[data-clip-pin]'))return updateSelectedClip('pin');
     if(event.target.closest('[data-clip-forget]'))return updateSelectedClip('forget');
-    if (event.target.closest("[data-event-stream]")) { const button=event.target.closest("[data-event-stream]"); if(timer){clearInterval(timer);timer=0;button.innerHTML=`${icon("play_arrow")} Start`;status("Stream paused.");}else{loadEvents();timer=setInterval(loadEvents,3000);button.innerHTML=`${icon("pause")} Pause`;} return; }
+    if (event.target.closest("[data-event-stream]")) { if(timer){clearInterval(timer);timer=0;eventState();status("Paused.");}else{timer=setInterval(loadEvents,3000);eventState();loadEvents();} return; }
     const preset=event.target.closest('[data-event-preset]');if(preset){host.querySelector('[data-event-text]').value=preset.dataset.eventPreset;return loadEvents();}
     if(event.target.closest('[data-event-clear]')){eventRows=[];eventSelected=0;host.querySelector('[data-event-results]').innerHTML='<div class="win-empty">The captured events were cleared.</div>';host.querySelector('[data-event-detail]').innerHTML=renderEventDetail();return status('Captured events cleared.');}
     const eventRow=event.target.closest('[data-event-row]');if(eventRow){eventSelected=Number(eventRow.dataset.eventRow);for(const row of host.querySelectorAll('[data-event-row]'))row.classList.toggle('on',row===eventRow);host.querySelector('[data-event-detail]').innerHTML=renderEventDetail();return;}
@@ -1989,13 +2224,12 @@
     const valueRow=event.target.closest('[data-reg-value]');if(valueRow){regSelected=valueRow.dataset.regValue;for(const row of host.querySelectorAll('[data-reg-value]'))row.classList.toggle('on',row===valueRow);return renderRegistryDetail();}
     if(event.target.closest('[data-reg-save]')){const row=regRows.find((r)=>r.name===regSelected);if(!row)return;return changeRegistry({path:regPath,name:row.name,kind:host.querySelector('[data-reg-kind]').value,value:host.querySelector('[data-reg-data]').value,delete:false});}
     if(event.target.closest('[data-reg-watch]')){const button=event.target.closest('[data-reg-watch]');if(timer){clearInterval(timer);timer=0;button.innerHTML=`${icon('play_arrow')}Start watch`;return status('Watch paused.');}regWatch.clear();pollRegistry();timer=setInterval(pollRegistry,2000);button.innerHTML=`${icon('pause')}Pause`;return status(`Watching ${regPath}…`,'ok');}
-    if(event.target.closest("[data-log-start]")){const button=event.target.closest("[data-log-start]");if(timer){clearInterval(timer);timer=0;button.innerHTML=`${icon("play_arrow")} Start`;return status("Tail paused.");}loadLogTail();timer=setInterval(loadLogTail,1500);button.innerHTML=`${icon("pause")} Pause`;return;}
+    if(event.target.closest("[data-log-start]")){if(timer){clearInterval(timer);timer=0;logState();return status("Tail paused.");}if(!host.querySelector("[data-log-path]")?.value.trim())return status("Enter a log file path.","warn");timer=setInterval(loadLogTail,1500);logState();loadLogTail();return;}
     const diskVolume=event.target.closest("[data-disk-volume]");if(diskVolume){if(disk.running)return;disk.drive=diskVolume.dataset.diskVolume;return renderDiskCheck(catalog.find((item)=>item.id==="disk-check"));}
     const diskMode=event.target.closest("[data-disk-mode]");if(diskMode){if(disk.running)return;disk.mode=diskMode.dataset.diskMode;return renderDiskCheck(catalog.find((item)=>item.id==="disk-check"));}
     if(event.target.closest("[data-disk-log]")){disk.showLog=!disk.showLog;return renderDiskCheck(catalog.find((item)=>item.id==="disk-check"));}
     if(event.target.closest("[data-disk-run]"))return startDiskCheck();
     if(event.target.closest("[data-lock-go]"))return inspectLocks();
-    const systemTab=event.target.closest('[data-system-mode]');if(systemTab){clearInterval(timer);timer=0;systemMode=systemTab.dataset.systemMode;return renderSystem(catalog.find((x)=>x.id==='system'));}
     const scopeButton=event.target.closest('[data-system-scope]');if(scopeButton){systemScope=scopeButton.dataset.systemScope;systemSelected='Path';return renderSystemEnvironment();}
     const variable=event.target.closest('[data-system-var]');if(variable){systemSelected=variable.dataset.systemVar;return renderSystemEnvironment();}
     const key=event.target.closest("[data-reg-key]"); if(key){regPath += `\\${key.dataset.regKey}`;regSelected='';return renderRegistry(catalog.find((x)=>x.id==='registry')); }
@@ -2045,9 +2279,8 @@
     const detail = host.querySelector("[data-event-detail]");
     if (detail) detail.innerHTML = renderEventDetail();
     if (transfer.streaming) {
-      const button = host.querySelector("[data-event-stream]");
-      if (button) button.innerHTML = `${icon("pause")} Pause`;
       timer = setInterval(loadEvents, 3000);
+      eventState();
     }
   }
   function exportState(id) {
@@ -2081,7 +2314,7 @@
   }
   window.wintWindowsTools = {
     catalog: () => catalog.map((x) => ({ ...x })),
-    mount(node) { host = node; host.onclick = click; host.oninput = (event) => { const toolSearch=event.target.closest("[data-dock-tool-search]");if(toolSearch){dockToolQuery=toolSearch.value;filterDockTools();return;} const barSize=event.target.closest("[data-dock-size]");if(barSize){const key=barSize.dataset.dockSize;bar={...bar,[key]:Number(barSize.value)};saveBar();host.querySelector(`[data-dock-size-out="${key}"]`)?.replaceChildren(`${barSize.value} px`);return;} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolumeInput(sndVol); const width=event.target.closest("[data-dock-width]");if(width)host.querySelector("[data-dock-width-out]")?.replaceChildren(`${width.value} dip`); }; host.onchange = (event) => { const toolChoice=event.target.closest("[data-dock-tool-choice]");if(toolChoice){const tool=(toolCatalog||[]).find((x)=>x.id===toolChoice.dataset.dockToolChoice);if(tool){const without=barTools().filter((x)=>x.id!==tool.id);bar={...bar,tools:toolChoice.checked?[...without,{id:tool.id,name:tool.name,icon:tool.icon}]:without};saveBar();renderSidebar(catalog.find((x)=>x.id==="sidebar"));requestAnimationFrame(()=>host.querySelector("[data-dock-tool-search]")?.focus());}return;} const preset=event.target.closest("[data-dock-preset]");if(preset){bar={...bar,iconSize:Number(preset.dataset.iconSize),textSize:Number(preset.dataset.textSize),trayIconSize:Number(preset.dataset.trayIconSize)};return saveBar();} const media=event.target.closest("[data-dock-media]");if(media){bar={...bar,mediaMode:media.value};return saveBar();} const onStart=event.target.closest("[data-dock-on-start]");if(onStart){bar={...bar,dockOnStart:onStart.checked};return saveBar();} const seconds=event.target.closest("[data-dock-clock-seconds]");if(seconds){bar={...bar,clockSeconds:seconds.checked};return saveBar();} const hideBar=event.target.closest("[data-dock-hide-taskbar]");if(hideBar){bar={...bar,hideTaskbar:hideBar.checked};saveBar();host.querySelectorAll("[data-dock-hide-taskbar-completely]").forEach((box)=>{box.disabled=!hideBar.checked;});return dock.docked?dockCall("sidebar_configure",{hideTaskbar:hideBar.checked,hideCompletely:bar.hideTaskbarCompletely===true}):undefined;} const hideAll=event.target.closest("[data-dock-hide-taskbar-completely]");if(hideAll){bar={...bar,hideTaskbarCompletely:hideAll.checked};saveBar();return dock.docked?dockCall("sidebar_configure",{hideCompletely:hideAll.checked}):undefined;} const barSlot=event.target.closest("[data-dock-slot]");if(barSlot){bar={...bar,slots:{...bar.slots,[barSlot.dataset.dockSlot]:barSlot.checked}};return saveBar();} const dockWidth=event.target.closest("[data-dock-width]");if(dockWidth){dock={...dock,width:Number(dockWidth.value)};return dockCall("sidebar_configure",{width:dock.width});} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolume(sndVol); const from=event.target.closest("[data-awake-from]");if(from){const minute=awakeMinutes(from.value);if(minute!==null)saveAwakeSchedule({startMinute:minute});return;} const to=event.target.closest("[data-awake-to]");if(to){const minute=awakeMinutes(to.value);if(minute!==null)saveAwakeSchedule({endMinute:minute});} }; host.onkeydown = (e) => { if (e.key !== "Enter") return; if(e.target.matches("[data-event-text]"))loadEvents();else if(e.target.matches("[data-reg-path]"))loadRegistry();else if(e.target.matches("[data-log-path],[data-log-filter]"))loadLogTail();else if(e.target.matches("[data-lock-path]"))inspectLocks(); }; render(); },
+    mount(node) { host = node; host.onclick = click; host.oninput = (event) => { if(event.target.closest("[data-event-text]")){clearTimeout(eventTextTimer);eventTextTimer=setTimeout(loadEvents,300);return;} if(event.target.closest("[data-log-filter]")){drawLogLines();return;} const toolSearch=event.target.closest("[data-dock-tool-search]");if(toolSearch){dockToolQuery=toolSearch.value;filterDockTools();return;} const barSize=event.target.closest("[data-dock-size]");if(barSize){const key=barSize.dataset.dockSize;bar={...bar,[key]:Number(barSize.value)};saveBar();host.querySelector(`[data-dock-size-out="${key}"]`)?.replaceChildren(`${barSize.value} px`);return;} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolumeInput(sndVol); const width=event.target.closest("[data-dock-width]");if(width)host.querySelector("[data-dock-width-out]")?.replaceChildren(`${width.value} dip`); }; host.onchange = (event) => { if(event.target.closest("[data-event-channel],[data-event-level]")){eventState();loadEvents();return;} if(event.target.closest("[data-log-lines]")){if(timer)loadLogTail();return;} const toolChoice=event.target.closest("[data-dock-tool-choice]");if(toolChoice){const tool=(toolCatalog||[]).find((x)=>x.id===toolChoice.dataset.dockToolChoice);if(tool){const without=barTools().filter((x)=>x.id!==tool.id);bar={...bar,tools:toolChoice.checked?[...without,{id:tool.id,name:tool.name,icon:tool.icon}]:without};saveBar();renderSidebar(catalog.find((x)=>x.id==="sidebar"));requestAnimationFrame(()=>host.querySelector("[data-dock-tool-search]")?.focus());}return;} const preset=event.target.closest("[data-dock-preset]");if(preset){bar={...bar,iconSize:Number(preset.dataset.iconSize),textSize:Number(preset.dataset.textSize),trayIconSize:Number(preset.dataset.trayIconSize)};return saveBar();} const media=event.target.closest("[data-dock-media]");if(media){bar={...bar,mediaMode:media.value};return saveBar();} const onStart=event.target.closest("[data-dock-on-start]");if(onStart){bar={...bar,dockOnStart:onStart.checked};return saveBar();} const seconds=event.target.closest("[data-dock-clock-seconds]");if(seconds){bar={...bar,clockSeconds:seconds.checked};return saveBar();} const hideBar=event.target.closest("[data-dock-hide-taskbar]");if(hideBar){bar={...bar,hideTaskbar:hideBar.checked};saveBar();host.querySelectorAll("[data-dock-hide-taskbar-completely]").forEach((box)=>{box.disabled=!hideBar.checked;});return dock.docked?dockCall("sidebar_configure",{hideTaskbar:hideBar.checked,hideCompletely:bar.hideTaskbarCompletely===true}):undefined;} const hideAll=event.target.closest("[data-dock-hide-taskbar-completely]");if(hideAll){bar={...bar,hideTaskbarCompletely:hideAll.checked};saveBar();return dock.docked?dockCall("sidebar_configure",{hideCompletely:hideAll.checked}):undefined;} const barSlot=event.target.closest("[data-dock-slot]");if(barSlot){bar={...bar,slots:{...bar.slots,[barSlot.dataset.dockSlot]:barSlot.checked}};return saveBar();} const dockWidth=event.target.closest("[data-dock-width]");if(dockWidth){dock={...dock,width:Number(dockWidth.value)};return dockCall("sidebar_configure",{width:dock.width});} const sndVol=event.target.closest("[data-snd-volume]");if(sndVol)return sndVolume(sndVol); const from=event.target.closest("[data-awake-from]");if(from){const minute=awakeMinutes(from.value);if(minute!==null)saveAwakeSchedule({startMinute:minute});return;} const to=event.target.closest("[data-awake-to]");if(to){const minute=awakeMinutes(to.value);if(minute!==null)saveAwakeSchedule({endMinute:minute});} }; host.onkeydown = (e) => { if (e.key !== "Enter") return; if(e.target.matches("[data-event-text]"))loadEvents();else if(e.target.matches("[data-reg-path]"))loadRegistry();else if(e.target.matches("[data-log-path],[data-log-filter]"))loadLogTail();else if(e.target.matches("[data-lock-path]"))inspectLocks(); }; render(); },
     open(id) { if (!catalog.some((x) => x.id === id)) return; active = id; render(); if (id === "events") restoreEventPopout(); resumeHandoff(id); },
     opened() { if (active === "events" && timer) loadEvents(); },
     active: () => active,

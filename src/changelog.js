@@ -16,7 +16,7 @@
 window.wintChangelog = (() => {
   const releases = [
     {
-      version: "0.199.1",
+      version: "0.201.1",
       title: "The wint command check always answers, and says what is wrong",
       date: "2026-12-09",
       changes: [
@@ -29,9 +29,9 @@ window.wintChangelog = (() => {
       ],
     },
     {
-      version: "0.199.0",
+      version: "0.201.0",
       title: "WinT no longer crashes or hangs quietly: it says what went wrong and carries on",
-      date: "2026-12-08",
+      date: "2026-12-09",
       changes: [
         ["new", "When something goes wrong that used to crash, freeze or blank part of WinT, a dialog says what happened, in the window you are using, and WinT carries on. It offers Continue, Reload this window, Copy details and Send report. Each fault is shown once, however often it repeats."],
         ["new", "If the WinT window stops responding for 15 seconds, Windows asks whether to restart it. No (the default) keeps waiting and asks again after a minute; the question closes itself if the window comes back. A pause of 10 seconds or more that ends by itself is reported afterwards."],
@@ -71,6 +71,209 @@ window.wintChangelog = (() => {
         ["fix", "Settings, the time tracker and the tool states are saved in the order they changed, so a slow earlier save can no longer overwrite a newer one."],
         ["fix", "Keep awake no longer saves its default schedule over yours if you change it in the first moments after start-up."],
         ["fix", "A tool that finishes opening after you have moved on is closed instead of appearing over the tool you switched to, and Files no longer loses track of a long Recycle Bin move."],
+      ],
+    },
+    {
+      version: "0.200.18",
+      title: "Torrent notices stay put",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "A Torrents notice cleared itself after six seconds, so a message read late was gone. Notices now sit in a footer along the bottom and stay until the next one."],
+      ],
+    },
+    {
+      version: "0.200.17",
+      title: "Startup and tray, and App health, in the tool layout",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Startup and tray and App health show the rows they are still reading as placeholders by name, instead of a Reading line."],
+        ["better", "Both have a footer along the bottom with the last thing they did. App health's footer follows the troubleshooting files as they are collected."],
+        ["fix", "App health said nothing when Show the log file failed. The footer now shows why."],
+      ],
+    },
+    {
+      version: "0.200.16",
+      title: "Screenshot says what it did",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Screenshot opens on the shortcut that puts a screenshot on the clipboard, in large type, with Take one and Take and edit beside it."],
+        ["better", "The explanation cards are gone; the shortcuts are listed under To the clipboard and Take and edit, and Magnifier is one button that applies at once."],
+        ["fix", "Screenshot had no status line, so a shortcut request, a failed screenshot or a magnifier setting that did not save went unreported. A footer now shows it."],
+      ],
+    },
+    {
+      version: "0.200.15",
+      title: "Repair results stay in the footer",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "After a repair ran, reading its rows again replaced the result in the footer with a count. The footer now keeps the result."],
+      ],
+    },
+    {
+      version: "0.200.14",
+      title: "Plain names and WinT's own dialogs throughout",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Moving a torrent while others use the same drives, saving an edited file in a workspace preview, and continuing an old PC Detective audit no longer fall back to the browser's own box. They ask in WinT's confirmation."],
+        ["better", "Loading text names what is being read: Reading git status and tech, Reading listening ports, Checking CLI registration, Starting the tool."],
+        ["fix", "The Connections tool's header and Help called it Network. Path Ping, Hosts File, Disk Space and Link Router are now Path ping, Hosts file, Disk space and Link router."],
+        ["better", "Help lists tools under the same sections as the rail - Home, Code, Network, Windows, Health and fixes, Everyday, Convert - instead of putting the repairs, Sound and Screenshot under More."],
+      ],
+    },
+    {
+      version: "0.200.13",
+      title: "Docked sidebar opens on its state",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Docked sidebar opens on whether the sidebar is docked, on which side and how wide, in large type, with Dock and Undock beside it."],
+        ["better", "The paragraphs are gone. The warning about hiding the taskbar completely is on that option, when you point at it."],
+        ["better", "Tool shortcuts that are still being read show as placeholder rows by name."],
+        ["fix", "Errors from the sidebar page showed in a box that was redrawn away. A footer now keeps the last thing it did."],
+      ],
+    },
+    {
+      version: "0.200.12",
+      title: "GitHub shows what it is reading",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Merging, cancelling a run, protecting a branch and unsubscribing asked in the browser's own box. They now ask in WinT's confirmation, which says what will happen."],
+        ["better", "While a tab loads, the repositories or organisation being read show as placeholder rows by name, instead of a spinner and Loading."],
+        ["better", "An item's details show its title, checks and reviewers as placeholder rows while they are read."],
+        ["better", "A footer along the bottom says what GitHub is doing - Reading Workflow runs, Merging the pull request - or the last result or error."],
+      ],
+    },
+    {
+      version: "0.200.11",
+      title: "Git asks in WinT's own dialog",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "The Git header said Version history, and Versions in simple words. It now says Git, like everywhere else in WinT."],
+        ["fix", "Throwing away changes, restoring an earlier version, deleting a branch and keeping one side of a conflict asked in the browser's own box. They now ask in WinT's confirmation."],
+        ["better", "While Git works, the notice says what it is doing - Pushing to the remote, Deleting branch main - instead of Working."],
+        ["better", "The project list no longer repeats the tool's name in a heading of its own."],
+      ],
+    },
+    {
+      version: "0.200.10",
+      title: "Event log reads as you filter",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Event log reads the newest events as soon as it opens, and again the moment a channel, level, preset or filter changes. There is no Start or Read latest to press first."],
+        ["better", "Follow and Pause sit next to how many events match, in large type; the toolbar is two rows of options."],
+        ["better", "The status line moved to a footer along the bottom."],
+        ["fix", "A slow read no longer overwrites the result of a newer filter that finished first."],
+      ],
+    },
+    {
+      version: "0.200.9",
+      title: "Keep awake on one page",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Keep awake opens on whether the PC is held awake, what for, and until when, in large type, with Keep awake and Let it sleep beside it."],
+        ["better", "The seven panels are now rows of options. A click applies at once - while a hold is running, changing what it keeps awake or for how long changes the running hold."],
+        ["fix", "Errors from Keep awake had nowhere to show and were lost. A footer now shows the last thing it did, with a button for Windows power settings."],
+      ],
+    },
+    {
+      version: "0.200.8",
+      title: "Log tail and Lock inspector stand on their own",
+      date: "2026-12-08",
+      changes: [
+        ["better", "PATH and environment no longer repeats Log tail and Lock inspector as tabs. Both are tools of their own."],
+        ["better", "Log tail shows whether it is following and which file in large type, with Follow and Pause beside it, and a footer with the last read."],
+        ["better", "The Log tail filter applies to the lines already read as you type, and a new line count is read at once while following."],
+        ["better", "Lock inspector shows how many processes hold the path in large type, the processes still being asked about as a placeholder row, and a footer status line."],
+      ],
+    },
+    {
+      version: "0.200.7",
+      title: "Clipboard history says what it did",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Clipboard history had nowhere to show its messages, so errors and the prompt to click Forget unpinned again were never seen. A footer now shows the last thing it did."],
+        ["better", "Forget unpinned asks once, in WinT's own confirmation, and says how many entries go."],
+        ["better", "The explanation in the toolbar is gone; the footer says how many entries are kept."],
+      ],
+    },
+    {
+      version: "0.200.6",
+      title: "Repairs in the new layout",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Every repair opens on how things stand now - services running, windows off-screen, connections up - in large type, with the repair's button beside it."],
+        ["better", "Rows still being read show by name as placeholders instead of a Reading line."],
+        ["better", "The status line sits in a footer along the bottom, with Inspect again and the related repairs, and keeps the last result after a repair redraws."],
+        ["better", "Every repair asks once, in WinT's own confirmation, instead of asking for a second click on the same button."],
+        ["better", "The output of the last run stays under the rows until the next one."],
+      ],
+    },
+    {
+      version: "0.200.5",
+      title: "Connections keeps its new name everywhere",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "A popped-out Connections window and the assistant's tool list still used the old names Network and Ports."],
+      ],
+    },
+    {
+      version: "0.200.4",
+      title: "Disk space handles folders of many small files",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "Scanning a folder of thousands of small files no longer freezes Disk space. Results reach the window in batches a few times a second instead of one message per file."],
+        ["fix", "Only folders are shown as still being measured, and at most 300 of them are drawn. Every file had been drawn as a separate tile, and each result searched that whole list."],
+      ],
+    },
+    {
+      version: "0.200.3",
+      title: "Long names in confirmations",
+      date: "2026-12-08",
+      changes: [
+        ["fix", "A long file name without spaces no longer runs out of the confirmation box. It wraps inside it."],
+      ],
+    },
+    {
+      version: "0.200.2",
+      title: "Disk space shows folders while they are measured",
+      date: "2026-12-08",
+      changes: [
+        ["better", "Folders still being measured are in the treemap from the start, as shimmering tiles that grow with the size counted so far. Large folders such as Users and Windows no longer stay missing until they are done."],
+        ["better", "The progress line counts against every entry in the folder from the start, and names the folders still being measured."],
+        ["better", "Each area keeps its colour while the treemap rearranges."],
+      ],
+    },
+    {
+      version: "0.200.1",
+      title: "Delete as administrator",
+      date: "2026-12-08",
+      changes: [
+        ["new", "A delete that Windows refuses for lack of rights, such as files under Program Files, gets a Delete as administrator button. It asks once through the Windows prompt and removes what is left."],
+        ["fix", "A refused delete said Windows would not let WinT read the file. It now says delete, and that it needs administrator rights or that a program has the file open."],
+      ],
+    },
+    {
+      version: "0.200.0",
+      title: "Disk space remembers what it measured",
+      date: "2026-12-08",
+      changes: [
+        ["new", "Measured folders are kept for 24 hours. Opening one again shows it at once, with \"Measured N ago\" in the toolbar. Refresh measures it again."],
+        ["new", "A scan that was interrupted, by opening another folder or closing WinT, resumes where it stopped: only the areas it had not reached are measured."],
+        ["new", "Disk space opens on the drive and folder it showed last time."],
+        ["new", "The mouse back button and Backspace go one folder up. At the top of a drive, back leaves the tool as before."],
+        ["better", "Leaving Disk space no longer asks whether to stop the scan. The scan keeps going, and coming back shows how far it got."],
+        ["fix", "Clicks, right-clicks and the delete buttons work while a scan is running. The treemap was rebuilt on every result, so a tile could be replaced between press and release."],
+        ["fix", "Up goes to the folder above the one shown, not back through the folders opened before."],
+        ["fix", "Reading the list of installed applications no longer freezes WinT and the docked sidebar. On this kind of machine it takes about 15 seconds, and it ran on the thread that draws every window. It now runs in a separate process, and windows that ask at the same time share one reading."],
+      ],
+    },
+    {
+      version: "0.199.0",
+      title: "Delete from Disk space",
+      date: "2026-12-08",
+      changes: [
+        ["new", "Each area in Disk space has a delete button in its corner, shown on hover. It deletes permanently, not to the Recycle Bin, after a confirmation that names the path and the size. Right-click and the Delete key do the same."],
+        ["new", "Deletes run as jobs listed under the treemap, each with a progress bar: files are counted first, then deleted, with files and bytes done out of the total. A job can be stopped; a finished one leaves the list after 8 seconds and its area leaves the treemap."],
+        ["better", "Folders and files Windows needs at the top of a drive (Windows, Program Files, ProgramData, Users, the page and hibernation files and similar) have no delete button."],
       ],
     },
     {

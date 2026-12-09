@@ -410,7 +410,6 @@
           </div>
           <button type="button" class="btn tr-choose" data-tr-browse>${icon("folder_open")}<span>Choose a file…</span></button>
           <span class="tr-count" data-tr-count></span>
-          <span class="tr-note" data-tr-note></span>
           <div class="tr-column-control">
             <button type="button" class="btn" data-tr-columns>${icon("tune")}<span>Columns</span></button>
             <div class="tr-column-picker" data-tr-column-picker hidden></div>
@@ -446,6 +445,7 @@
         <section class="tr-view" data-tr-view="settings" hidden></section>
         <section class="tr-view" data-tr-view="stats" hidden></section>
         <section class="tr-view tr-engineview" data-tr-view="engine" hidden></section>
+        <footer class="tool-foot tr-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" data-tr-note>${esc(st.notice || "Nothing in progress.")}</span><span class="tool-foot-gap"></span></footer>
         <div class="tr-drop-overlay" data-tr-drop-overlay hidden>
           ${icon("download")}<strong>Drop .torrent files anywhere</strong><span>They will start right away</span>
         </div>
@@ -1027,15 +1027,13 @@
       ${diagnostics()}`);
   }
 
-  /** `stay` keeps a line that names what was left undone until the next
-   *  note replaces it — six seconds is too short to read a list of folders. */
+  /** The footer line. A note stays until the next one replaces it - the
+   *  footer is never empty and never clears itself, so nothing said there
+   *  can be missed. An empty note means the work it described is over. */
   function note(text, { stay = false } = {}) {
     st.notice = text;
     const el = st.host?.querySelector("[data-tr-note]");
-    if (el) el.textContent = text;
-    clearTimeout(note.timer);
-    if (!text || stay) return;
-    note.timer = setTimeout(() => { st.notice = ""; const n = st.host?.querySelector("[data-tr-note]"); if (n) n.textContent = ""; }, 6000);
+    if (el) { el.textContent = text || "Nothing in progress."; el.title = text || ""; }
   }
 
   function drawColumns() {
@@ -2912,24 +2910,13 @@ Click to open in Explorer` : "";
         .then(async (plan) => {
           const others = plan?.competing || [];
           if (others.length) {
-            // WinT's own dialog, not the browser's `confirm()`: that one stops
-            // the page - and with it every progress bar in this window - for
-            // as long as it is on screen. The dialog draws its message as one
-            // paragraph, so the names run on in a sentence rather than a list.
+            if (!window.wintConfirm) return void note("Could not ask before pausing other torrents, so nothing was moved.");
             const names = others.slice(0, 8).map((other) => other.name).join(", ");
             const more = others.length > 8 ? ` and ${others.length - 8} more` : "";
-            if (!window.wintConfirm) {
-              window.wintErrorLog?.fault("Could not ask first", "The confirmation dialog did not load, so the move was not started.");
-              return void note("");
-            }
             const ok = await window.wintConfirm({
               title: `Pause ${others.length} other torrent${others.length === 1 ? "" : "s"} for the move?`,
-              message: `${names}${more} ${others.length === 1 ? "is" : "are"} using these drives. ` +
-                "A move has to have the drives to itself: anything else reading or writing them makes it " +
-                "many times slower and can make it give up on files it would otherwise have taken. " +
-                "They are paused for the length of the move and started again afterwards; torrents you " +
-                "paused yourself stay paused.",
-              confirmLabel: "Pause them and move",
+              message: `${names}${more} ${others.length === 1 ? "is" : "are"} using these drives. A move needs the drives to itself: anything else reading or writing them makes it many times slower and can make it give up on files. They are paused for the length of the move and started again afterwards. Torrents you paused yourself stay paused.`,
+              confirmLabel: "Move now",
               icon: "drive_file_move",
             });
             if (ok !== true) return void note("");

@@ -3,6 +3,10 @@
   const state = { host: null, status: null, loading: false, error: "", accessError: null, tab: "inbox", items: [], selected: null, detail: null, repos: [], orgs: [], rate: null, query: "", repo: "", org: "", notice: "", timer: null };
   const esc = (s = "") => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
   const icon = (name) => `<span class="ms">${name}</span>`;
+  // Rows still coming, drawn by name so it is plain which ones.
+  const skelRows = (names) => `<div class="gh-skel">${names.map(name => `<div class="skel-row" aria-busy="true"><strong>${esc(name)}</strong><i></i></div>`).join("")}</div>`;
+  // What each change is doing while it is sent, for the footer.
+  const PHASES = { "All notifications marked read":"Marking every notification read", "Branch protection enabled":"Turning on branch protection", "Issue created":"Creating the issue", "Pull request merged":"Merging the pull request", "Review submitted":"Submitting the review", "Thread marked done":"Marking the thread done", "Unsubscribed from thread":"Unsubscribing from the thread", "Workflow cancellation requested":"Cancelling the workflow run", "Workflow rerun requested":"Requesting a rerun" };
   const api = (endpoint, method = "GET", body = null) => ghInvoke("github_api", { method, endpoint, body });
   const endpoint = (url) => String(url || "").replace(/^https:\/\/api\.github\.com\//, "");
   const rel = (date) => {
@@ -63,7 +67,7 @@
         <button class="primary" data-gh-new>${icon("edit_square")}New issue</button>
       </header><div id="gh-content" class="gh-content"></div></section>
       <aside id="gh-detail" class="gh-detail"></aside>
-    </div><div id="gh-modal"></div>`;
+    </div><footer class="tool-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" id="gh-status">Checking GitHub CLI</span></footer><div id="gh-modal"></div>`;
     host.addEventListener("click", onClick);
     host.querySelector("#gh-search").addEventListener("input", e => { state.query = e.target.value; renderList(); });
     startPolling();
@@ -179,7 +183,7 @@
 
   function render() {
     if (!state.host) return;
-    state.host.querySelector("#gh-sync").textContent = state.notice || (state.loading ? "Syncing…" : "Not synced");
+    state.host.querySelector("#gh-sync").textContent = state.notice || (state.loading ? "Syncing" : "Not synced");
     state.host.querySelector("#gh-sync-dot").className = state.status?.authenticated ? "ok" : "";
     state.host.querySelector("#gh-rate").textContent = state.rate ? `${state.rate.remaining.toLocaleString()} / ${state.rate.limit.toLocaleString()}` : "";
     for (const b of state.host.querySelectorAll("[data-gh-tab]")) b.classList.toggle("on", b.dataset.ghTab === state.tab);
@@ -193,15 +197,20 @@
     state.host.querySelector("#gh-title").textContent = labels[state.tab][0];
     state.host.querySelector("#gh-subtitle").textContent = labels[state.tab][1];
     state.host.querySelector("#gh-inbox-count").textContent = state.tab === "inbox" ? state.items.length : "";
+    const foot = state.host.querySelector("#gh-status");
+    if (foot) {
+      const line = state.phase || (state.error ? state.error : state.loading ? (state.status ? `Reading ${labels[state.tab][0]} from GitHub` : "Checking GitHub CLI") : state.notice || (state.status && !state.status.authenticated ? "Not signed in to GitHub CLI" : "Not synced"));
+      foot.textContent = line; foot.title = line; foot.dataset.tone = !state.phase && state.error ? "bad" : "";
+    }
     renderList(); renderDetail();
   }
 
   function renderList() {
     const box = state.host?.querySelector("#gh-content"); if (!box) return;
-    if (!state.status) return void (box.innerHTML = `<div class="gh-state">${icon("progress_activity")}<h2>Checking GitHub CLI</h2></div>`);
+    if (!state.status) return void (box.innerHTML = skelRows(["GitHub CLI", "Sign-in"]));
     if (!state.status.installed) return void (box.innerHTML = setup("GitHub CLI is required", "Install GitHub CLI, then reopen this tool.", "winget install --id GitHub.cli"));
     if (!state.status.authenticated) return void (box.innerHTML = setup("Connect GitHub", "Authenticate the GitHub CLI in a terminal, then come back and retry.", "gh auth login"));
-    if (state.loading) return void (box.innerHTML = `<div class="gh-state">${icon("progress_activity")}<h2>Loading ${esc(state.tab)}…</h2><p>Reading from GitHub through gh.</p></div>`);
+    if (state.loading) return void (box.innerHTML = skelRows(loadingNames()));
     if (state.accessError) return void (box.innerHTML = `<div class="gh-state gh-setup">${icon("admin_panel_settings")}<h2>${esc(state.accessError.title)}</h2><p>${esc(state.accessError.message)}</p><code>${esc(state.accessError.command)}</code><div><button data-gh-copy="${esc(state.accessError.command)}">${icon("content_copy")}Copy command</button><button class="primary" data-gh-refresh>${icon("refresh")}Retry</button></div><small>${esc(state.accessError.detail)}</small></div>`);
     if (state.error) return void (box.innerHTML = `<div class="gh-state error">${icon("error")}<h2>GitHub could not be loaded</h2><p>${esc(state.error)}</p><button data-gh-refresh>Try again</button></div>`);
     let items = state.items.map((item, index) => ({ item, index })).filter(({item}) => JSON.stringify(item).toLowerCase().includes(state.query.toLowerCase()));
@@ -212,6 +221,16 @@
     box.innerHTML = actionFilter + `<div class="gh-list">${items.map(({item,index}) => row(item,index)).join("")}</div>`;
     box.querySelector("[data-gh-repo]")?.addEventListener("change", e => { state.repo=e.target.value; load(); });
     box.querySelector("[data-gh-org]")?.addEventListener("change", e => { state.org=e.target.value; load(); });
+  }
+
+  /** What is being read for the tab on screen: one row per repository or
+   *  organisation when the tab reads across them, else the tab itself. */
+  function loadingNames() {
+    const repoTabs = ["actions","queue","secrets","dependabot","code-scanning","secret-scanning","unprotected"];
+    if (repoTabs.includes(state.tab)) { const names = chosenRepos(state.tab === "actions" || state.tab === "queue" ? 12 : state.tab === "dependabot" || state.tab.endsWith("scanning") ? 25 : state.tab === "unprotected" ? 30 : 20).map(r => r.full_name).slice(0, 12); if (names.length) return names; }
+    if ((state.tab === "members" || state.tab === "audit") && state.org) return [state.org];
+    const names = { inbox:"Unread notifications", reviews:"Review requests", assigned:"Issues assigned to you", mentions:"Mentions", subscribed:"Subscribed threads", repos:"Repositories", members:"Members and teams", audit:"Audit log" };
+    return [names[state.tab] || "GitHub"];
   }
 
   function setup(title, text, command) {
@@ -258,7 +277,7 @@
     const box = state.host?.querySelector("#gh-detail"); if (!box) return;
     if (state.selected == null) return void (box.innerHTML = `<div class="gh-detail-empty">${icon("touch_app")}<span>Select an item to inspect it</span></div>`);
     const item = state.items[state.selected], d = state.detail;
-    if (!d) return void (box.innerHTML = `<div class="gh-detail-empty">${icon("progress_activity")}<span>Loading details…</span></div>`);
+    if (!d) { const title = item?.subject?.title || item?.title || item?.full_name || item?.display_title || item?.name || "Details"; const pr = item?.pull_request || item?.subject?.type === "PullRequest"; return void (box.innerHTML = skelRows(pr ? [title, "Checks", "Reviewers"] : [title])); }
     if (d._error) return void (box.innerHTML = `<div class="gh-detail-empty error">${icon("error")}<span>${esc(d._error)}</span></div>`);
     if (d._runner) return void(box.innerHTML=detailHeader("Self-hosted runner",d._repo,d.name)+`<dl>${kv("Status",d.status)}${kv("Busy",d.busy?"yes":"no")}${kv("Operating system",d.os)}${kv("Labels",(d.labels||[]).map(l=>l.name).join(", "))}</dl>`);
     if (state.tab === "actions" || state.tab === "queue") return void (box.innerHTML = detailHeader("Workflow run", item._repo, d.display_title || d.name, d.html_url) + `<dl>${kv("Status",d.status)}${kv("Conclusion",d.conclusion||"running")}${kv("Branch",d.head_branch)}${kv("Event",d.event)}${kv("Actor",d.actor?.login)}${kv("Attempt",d.run_attempt)}</dl><footer><button data-gh-rerun>${icon("replay")}Rerun</button><button data-gh-cancel-run>${icon("stop_circle")}Cancel</button><button data-gh-browser="${esc(d.html_url)}">${icon("open_in_new")}Open</button></footer>`);
@@ -279,31 +298,15 @@
   const detailHeader = (kind, repo, title, url) => `<header><span>${esc(kind)}</span><small>${esc(repo||"")}</small><h2>${esc(title||"")}</h2></header>`;
   const kv = (k,v) => `<div><dt>${esc(k)}</dt><dd>${esc(v ?? "—")}</dd></div>`;
 
-  // A change sent to GitHub - a merge, a review, a cancelled run - says what
-  // it is doing from the click: on the sync line in the header and in the
-  // status bar, where it used to show nothing until GitHub answered. One at a
-  // time, since a second click on Merge while the first is in flight is a
-  // second merge request. The flag is module state, not `state`, because
-  // `state` is persisted and a webview reloaded mid-request must not come back
-  // believing it is still sending.
-  let mutating = false;
-  const syncLine = (text) => { const line = state.host?.querySelector("#gh-sync"); if (line) line.textContent = text; };
-  async function mutate(endpointValue, method, body, success, pending = "Sending to GitHub") {
-    if (mutating) return;
-    mutating = true;
-    const key = "github-mutate";
-    window.wintWork?.beginWork(key, pending);
-    syncLine(`${pending}…`);
-    try { await api(endpointValue, method, body); await load(); state.notice=success; syncLine(success); }
-    catch(e) { state.error=String(e); render(); }
-    finally { mutating = false; window.wintWork?.endWork(key); }
+  async function mutate(endpointValue, method, body, success) {
+    state.phase = PHASES[success] || success; render();
+    try { await api(endpointValue, method, body); state.phase = ""; state.notice=success; await load(); }
+    catch(e) { state.phase = ""; state.error=String(e); render(); }
   }
-  // As mutate(), once the person has said yes in WinT's own dialog - never
-  // the browser's `confirm()`, which stops the page until it is answered. If
-  // the dialog is somehow missing, nothing is sent.
-  async function confirmThen(options, ...args) {
-    if (!window.wintConfirm) { window.wintErrorLog?.fault("Could not ask first", "The confirmation dialog did not load, so nothing was sent to GitHub."); return; }
-    if ((await window.wintConfirm(options)) === true) await mutate(...args);
+  /** WinT's own confirmation; nothing is sent to GitHub without it. */
+  async function ask(title, message, confirmLabel) {
+    if (!window.wintConfirm) { state.error = "Could not ask before changing GitHub, so nothing was sent."; render(); return false; }
+    return (await window.wintConfirm({ title, message, confirmLabel, tone: "danger", icon: "warning" })) === true;
   }
 
   function newIssue() {
@@ -329,16 +332,16 @@
     const git=e.target.closest("[data-gh-git]"); if(git){window.dispatchEvent(new CustomEvent("wint:open-git-repo",{detail:{repo:git.dataset.ghGit}}));return;}
     const d=state.detail, repo=repoName(d?.url);
     const review=e.target.closest("[data-gh-review]"); if(review&&d) mutate(`repos/${repo}/pulls/${d.number}/reviews`,"POST",{event:review.dataset.ghReview,body:"Reviewed from WinT"},"Review submitted");
-    if(e.target.closest("[data-gh-merge]")&&d) return void confirmThen({title:`Squash and merge #${d.number}?`,message:"Every commit in this pull request is squashed into one and merged.",confirmLabel:"Squash and merge",icon:"merge"},`repos/${repo}/pulls/${d.number}/merge`,"PUT",{merge_method:"squash"},"Pull request merged","Merging the pull request");
+    if(e.target.closest("[data-gh-merge]")&&d) ask(`Squash and merge #${d.number}?`,`${d.title||"This pull request"} is squashed into ${d.base?.ref||"its base branch"}.`,"Squash and merge").then(ok=>{if(ok)mutate(`repos/${repo}/pulls/${d.number}/merge`,"PUT",{merge_method:"squash"},"Pull request merged")});
     if(e.target.closest("[data-gh-rerun]")&&d) mutate(`repos/${state.items[state.selected]._repo}/actions/runs/${d.id}/rerun`,"POST",null,"Workflow rerun requested");
-    if(e.target.closest("[data-gh-cancel-run]")&&d) return void confirmThen({title:"Cancel this workflow run?",message:`Workflow run ${d.id} is stopped where it is.`,confirmLabel:"Cancel run",cancelLabel:"Keep running",tone:"danger",icon:"cancel"},`repos/${state.items[state.selected]._repo}/actions/runs/${d.id}/cancel`,"POST",null,"Workflow cancellation requested","Cancelling the workflow run");
-    if(e.target.closest("[data-gh-protect]")&&d) return void confirmThen({title:"Protect this branch?",message:`Require one approving review on ${d.default_branch}?`,confirmLabel:"Protect branch",icon:"shield"},`repos/${d.full_name}/branches/${encodeURIComponent(d.default_branch)}/protection`,"PUT",{required_status_checks:null,enforce_admins:false,required_pull_request_reviews:{required_approving_review_count:1},restrictions:null},"Branch protection enabled","Turning on branch protection");
+    if(e.target.closest("[data-gh-cancel-run]")&&d){const runRepo=state.items[state.selected]._repo;ask(`Cancel workflow run ${d.id}?`,`${d.display_title||d.name||"The run"} on ${runRepo} stops where it is.`,"Cancel run").then(ok=>{if(ok)mutate(`repos/${runRepo}/actions/runs/${d.id}/cancel`,"POST",null,"Workflow cancellation requested")});}
+    if(e.target.closest("[data-gh-protect]")&&d) ask(`Require one approving review on ${d.default_branch}?`,`Pull requests into ${d.full_name}'s ${d.default_branch} need one approval before they merge.`,"Protect branch").then(ok=>{if(ok)mutate(`repos/${d.full_name}/branches/${encodeURIComponent(d.default_branch)}/protection`,"PUT",{required_status_checks:null,enforce_admins:false,required_pull_request_reviews:{required_approving_review_count:1},restrictions:null},"Branch protection enabled")});
     const thread=state.items[state.selected];
     if(e.target.closest("[data-gh-thread-done]")&&thread?.id) mutate(`notifications/threads/${thread.id}`,"DELETE",null,"Thread marked done");
-    if(e.target.closest("[data-gh-unsubscribe]")&&thread?.id) return void confirmThen({title:"Unsubscribe from this thread?",message:"You will stop getting notifications about it on GitHub.",confirmLabel:"Unsubscribe",icon:"notifications_off"},`notifications/threads/${thread.id}/subscription`,"DELETE",null,"Unsubscribed from thread","Unsubscribing");
+    if(e.target.closest("[data-gh-unsubscribe]")&&thread?.id) ask("Unsubscribe from this GitHub thread?",`${thread.subject?.title||"This thread"} stops sending you notifications.`,"Unsubscribe").then(ok=>{if(ok)mutate(`notifications/threads/${thread.id}/subscription`,"DELETE",null,"Unsubscribed from thread")});
   }
 
-  function exportState(){const {host,timer,...rest}=state;return rest;}
+  function exportState(){const {host,timer,phase,...rest}=state;return rest;}
   function importState(saved){if(!saved)return;Object.assign(state,saved,{host:state.host,timer:state.timer});if(state.host){const q=state.host.querySelector("#gh-search");if(q)q.value=state.query||"";render();}}
   // Kept alive but off screen: stop polling GitHub for notifications. The
   // timer is recreated by mount(), so resume goes back through opened().

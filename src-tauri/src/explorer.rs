@@ -1453,6 +1453,9 @@ pub struct DeleteProgress {
 pub struct DeleteResult {
     pub path: String,
     pub error: Option<String>,
+    /// Windows refused for lack of rights: run again as administrator, it
+    /// would likely go.
+    pub needs_admin: bool,
 }
 
 /// A link or junction is deleted as itself, never walked into: what it
@@ -1522,6 +1525,7 @@ pub fn delete_with_progress(
             results.push(DeleteResult {
                 path: item.path,
                 error: Some("Stopped before it started.".into()),
+                needs_admin: false,
             });
             continue;
         }
@@ -1538,6 +1542,7 @@ pub fn delete_with_progress(
             results.push(DeleteResult {
                 path: item.path,
                 error,
+                needs_admin: false,
             });
             continue;
         }
@@ -1546,6 +1551,7 @@ pub fn delete_with_progress(
             results.push(DeleteResult {
                 path: item.path,
                 error: Some(error),
+                needs_admin: false,
             });
             continue;
         }
@@ -1555,6 +1561,7 @@ pub fn delete_with_progress(
             results.push(DeleteResult {
                 path: item.path,
                 error: None,
+                needs_admin: false,
             });
             continue;
         };
@@ -1604,6 +1611,7 @@ pub fn delete_with_progress(
         progress.current.clear();
         report(&progress);
         let mut first_error: Option<String> = None;
+        let mut denied = false;
         for (path, meta) in &leaves {
             if stopped() {
                 break;
@@ -1624,8 +1632,9 @@ pub fn delete_with_progress(
                     progress.files_done += 1
                 }
                 Err(error) => {
+                    denied |= error.kind() == std::io::ErrorKind::PermissionDenied;
                     if first_error.is_none() {
-                        first_error = Some(readable(&path.to_string_lossy(), error));
+                        first_error = Some(not_deleted(&path.to_string_lossy(), error));
                     }
                 }
             }
@@ -1642,6 +1651,7 @@ pub fn delete_with_progress(
                     "Stopped after {} of {} files.",
                     progress.files_done, progress.files_total
                 )),
+                needs_admin: false,
             });
             continue;
         }
@@ -1657,10 +1667,75 @@ pub fn delete_with_progress(
         };
         results.push(DeleteResult {
             path: item.path,
+            needs_admin: denied && error.is_some(),
             error,
         });
     }
     (results, stopped())
+}
+
+/// Why one file would not go, in words that say what to do about it.
+fn not_deleted(path: &str, error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => format!(
+            "Windows would not let WinT delete {path}. It needs administrator rights, or a program has it open."
+        ),
+        _ => format!("{path} could not be deleted. {error}"),
+    }
+}
+
+/// Deletes `path` and everything in it as an administrator, through one UAC
+/// prompt. WinT itself never runs elevated; a hidden PowerShell does this one
+/// job and exits. Files a running program holds open stay, and say so.
+#[cfg(windows)]
+pub fn delete_elevated(path: &str) -> Result<(), String> {
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let one = [path.to_string()];
+    refuse_roots(&one)?;
+    refuse_zip(&one, "deleted")?;
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(());
+    }
+    // Single quotes make PowerShell take the path literally; a quote inside
+    // it is doubled.
+    let literal = path.replace('\'', "''");
+    let params = HSTRING::from(format!(
+        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Remove-Item -LiteralPath '{literal}' -Recurse -Force -ErrorAction SilentlyContinue\""
+    ));
+    let _apartment = crate::com::Apartment::single_threaded();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: w!("powershell.exe"),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info).map_err(|_| "The administrator prompt was dismissed. Nothing more was deleted.".to_string())?;
+        if info.hProcess.is_invalid() {
+            return Err("Windows did not start the delete as administrator.".into());
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let _ = CloseHandle(info.hProcess);
+    }
+    if std::fs::symlink_metadata(path).is_ok() {
+        return Err(format!(
+            "Some of {path} is still there as administrator too. A running program or service most likely has those files open; stop it and try again."
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn delete_elevated(_path: &str) -> Result<(), String> {
+    Err("Deleting as administrator needs Windows.".into())
 }
 
 fn refuse_zip(paths: &[String], what: &str) -> Result<(), String> {

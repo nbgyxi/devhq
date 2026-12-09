@@ -227,7 +227,7 @@ function mount(host) {
               title="Back to the overview">${netIcon("arrow_back")}Back</button>
       <span class="tool-plate">${netIcon("network_check")}</span>
       <span class="tool-title">
-        <strong>Network</strong>
+        <strong>Connections</strong>
         <small>live packet capture, nothing to install</small>
       </span>
       ${window.wintMaturity?.badge("network") ?? ""}

@@ -53,6 +53,7 @@
     label.textContent = pack.busy ? "Collecting…" : "Collect troubleshooting files";
     status.textContent = pack.busy ? pack.phase : pack.result;
     status.dataset.tone = pack.busy ? "" : pack.tone;
+    paintFoot();
   }
 
   async function collect() {
@@ -116,7 +117,7 @@
     if (!body?.isConnected) return;
     const report = st.report;
     if (!report) {
-      body.innerHTML = '<div class="win-empty">Reading the health log…</div>';
+      body.innerHTML = ["Running right now", "Health log"].map((name) => `<div class="skel-row" aria-busy="true"><strong>${esc(name)}</strong><i></i></div>`).join("");
       return;
     }
     const lines = report.lines.filter((line) => st.filter === "all" || kindOf(line) === st.filter);
@@ -155,18 +156,33 @@
       <p class="startup-note">The log lives at <code>${esc(report.path)}</code>. It is written as things happen, kept to half a megabyte and rotated once, so a crash survives whatever the app does next. It holds times, command locations and program paths — never anything you typed or any file's contents.</p>`;
   }
 
+  // The footer: what is being collected, else the last thing that
+  // happened. Written into one node so the log redraw never touches it.
+  let lastRead = { text: "Reading the health log", tone: "" };
+  function paintFoot() {
+    const node = root?.querySelector("[data-health-status]");
+    if (!node) return;
+    const text = pack.busy ? `Collecting troubleshooting files: ${pack.phase}` : pack.result || lastRead.text;
+    node.textContent = text;
+    node.title = text;
+    node.dataset.tone = pack.busy ? "" : pack.result ? pack.tone : lastRead.tone;
+  }
+
   async function load() {
     try {
       st.report = await invoke("health_report");
+      lastRead = { text: `Health log read at ${new Date().toLocaleTimeString()}`, tone: "" };
       draw();
     } catch (error) {
+      lastRead = { text: String(error), tone: "bad" };
       if (body?.isConnected) body.innerHTML = `<div class="win-empty">${esc(String(error))}</div>`;
     }
+    paintFoot();
   }
 
   function click(event) {
     if (event.target.closest("[data-health-reveal]")) {
-      invoke("health_reveal").catch(() => {});
+      invoke("health_reveal").catch((error) => { lastRead = { text: String(error), tone: "bad" }; paintFoot(); });
     }
     if (event.target.closest("[data-health-pack]")) collect();
   }
@@ -184,7 +200,7 @@
     root = node;
     root.onclick = click;
     root.onchange = change;
-    root.innerHTML = `${packMarkup()}<div data-health-body></div>`;
+    root.innerHTML = `<div class="tool-layout"><div class="tool-main">${packMarkup()}<div data-health-body></div></div><footer class="tool-foot"><span class="tool-foot-dot"></span><span class="tool-foot-status" data-health-status>Reading the health log</span><span class="tool-foot-gap"></span></footer></div>`;
     packNode = root.querySelector(".health-pack");
     body = root.querySelector("[data-health-body]");
     st.drawn = "";
