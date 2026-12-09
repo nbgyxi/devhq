@@ -913,42 +913,161 @@
   async function renderCli(tool) {
     const groups = completeCliGroups.map(([name, commands]) => `<section class="help-panel"><header>${icon("terminal")}<strong>${esc(name)}</strong></header>${commands.map(([command, detail, copy = command]) => `<button class="help-command" type="button" data-cli-copy="${esc(copy)}" title="Copy command"><code>${esc(command)}</code><span>${esc(detail)}</span>${icon("content_copy")}</button>`).join("")}</section>`).join("");
     host.innerHTML = header(tool, `<div class="help-page cli-help-page">
-      <div class="win-status" data-win-status>Checking CLI registration…</div>
-      <div class="cli-help-actions"><button class="btn primary" type="button" data-cli-toggle disabled>Checking…</button><button class="btn" type="button" data-cli-copy="wint help">${icon("content_copy")}Copy <code>wint help</code></button></div>
+      <div class="win-status" data-win-status data-cli-status>Checking whether a new terminal finds <code>wint</code>…</div>
+      <div class="cli-help-actions"><button class="btn primary" type="button" data-cli-toggle disabled>Checking…</button><button class="btn" type="button" data-cli-recheck disabled>${icon("refresh")}Check again</button><button class="btn" type="button" data-cli-admin>${icon("admin_panel_settings")}Troubleshoot as administrator</button><button class="btn" type="button" data-cli-copy="wint help">${icon("content_copy")}Copy <code>wint help</code></button></div>
+      <section class="cli-trouble" data-cli-trouble hidden></section>
       <div class="help-columns cli-help-columns">${groups}</div>
       <section class="help-panel"><header>${icon("info")}<strong>Conventions and safety</strong></header><ul><li>Run <code>wint help</code> for the complete command list.</li><li>Paths may be absolute, so the current terminal does not need to be inside WinT.</li><li>Errors go to stderr and return a non-zero exit code.</li><li>Process termination verifies PID, executable, and process name before acting.</li><li>Registry, repair, hosts-file, and process commands can change the machine; review arguments before running them.</li></ul></section>
     </div>`);
-    host.querySelector("[data-win-status]")?.remove();
     await refreshCliPage();
   }
 
-  function showCliPathSaved(result) {
-    const actions = host?.querySelector(".cli-help-actions");
-    if (!actions) return;
-    const field = document.createElement("div");
-    field.className = "win-status cli-path-saved";
-    field.dataset.tone = "ok";
-    field.textContent = `CLI installed and user PATH saved · ${result.path}`;
-    actions.insertAdjacentElement("afterend", field);
-    setTimeout(() => field.remove(), 2400);
+  // The CLI page. The check reads the registry and a few files, so it is
+  // quick - but it used to go through PowerShell, and on some machines that
+  // never answered, leaving the button on "Checking…" for good. A check that
+  // takes longer than this is reported as one, with a way forward.
+  const CLI_CHECK_LIMIT = 15000;
+  let cliChecking = 0;
+  let cliLast = null;
+
+  function withLimit(promise, ms, what) {
+    let timer = 0;
+    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} took longer than ${Math.round(ms / 1000)} seconds and was given up.`)), ms); });
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  }
+
+  /** The line under the title: what the check found, or what went wrong. */
+  function cliSay(html, tone) {
+    const node = host?.querySelector("[data-cli-status]");
+    if (!node) return;
+    node.innerHTML = html;
+    node.dataset.tone = tone || "";
+  }
+
+  /** The list of what was checked, and the way out of whatever failed. */
+  function drawCliTrouble(result, error) {
+    const box = host?.querySelector("[data-cli-trouble]");
+    if (!box) return;
+    const checks = result?.checks || [];
+    const failed = Boolean(error) || Boolean(result?.problem);
+    if (!failed) { box.hidden = true; box.innerHTML = ""; return; }
+    const rows = checks.map((check) => `<li class="${check.ok ? "ok" : "bad"}">${icon(check.ok ? "check_circle" : "cancel")}<span><strong>${esc(check.label)}</strong><small>${esc(check.detail || "")}</small></span></li>`).join("");
+    const fixes = [];
+    if (result?.fix === "aliases") fixes.push(`<button class="btn primary" type="button" data-cli-aliases>${icon("open_in_new")}Open App execution aliases</button>`);
+    fixes.push(`<button class="btn" type="button" data-cli-admin>${icon("admin_panel_settings")}Open an administrator terminal</button>`);
+    fixes.push(`<button class="btn" type="button" data-cli-copy-report>${icon("content_copy")}Copy details</button>`);
+    box.innerHTML = `<header>${icon("build")}<strong>Troubleshooting</strong></header>
+      ${error ? `<p class="cli-trouble-error">${esc(error)}</p>` : ""}
+      ${rows ? `<ul class="cli-checks">${rows}</ul>` : ""}
+      <p class="cli-trouble-hint">${result?.packaged
+        ? "This is the Store build. Windows gives it the <code>wint</code> command through an app alias; there is nothing to copy."
+        : "The administrator terminal goes through every step out loud - copy, PATH, a test run of <code>wint help</code> - and stays open with whatever failed."}</p>
+      <div class="cli-help-actions">${fixes.join("")}</div>`;
+    box.hidden = false;
+  }
+
+  function cliReport() {
+    const lines = ["WinT - wint command check", new Date().toString()];
+    if (cliLast?.error) lines.push(`Error: ${cliLast.error}`);
+    const result = cliLast?.result;
+    if (result) {
+      lines.push(`Build: ${result.packaged ? "Store" : "unpackaged"}`, `Path: ${result.path}`, `Problem: ${result.problem || "none"}`);
+      for (const check of result.checks || []) lines.push(`${check.ok ? "OK  " : "FAIL"} ${check.label} - ${check.detail || ""}`);
+    }
+    return lines.join("\n");
   }
 
   async function refreshCliPage(given = null) {
     const button = host?.querySelector("[data-cli-toggle]");
+    const recheck = host?.querySelector("[data-cli-recheck]");
     if (!button) return;
-    try {
-      const result = given || await invoke("cli_status");
-      const installed = result.installed && result.onPath;
-      button.dataset.installed = String(installed);
-      button.textContent = installed ? "Remove CLI from PATH" : "Install CLI";
-      button.classList.remove("danger");
-      button.classList.toggle("primary", !installed);
-      button.disabled = false;
-      status(installed ? `Ready · ${result.path} · open a new terminal after PATH changes` : "Not installed · install for the current Windows user without administrator access", installed ? "ok" : "warn");
-    } catch (error) {
-      button.textContent = "CLI unavailable";
+    const ticket = ++cliChecking;
+    if (!given) {
       button.disabled = true;
-      status(String(error), "bad");
+      button.textContent = "Checking…";
+      if (recheck) recheck.disabled = true;
+    }
+    let result = given;
+    let error = "";
+    try {
+      result ||= await work("cli-check", "Checking the wint command", withLimit(invoke("cli_status"), CLI_CHECK_LIMIT, "Checking the wint command"));
+    } catch (failure) {
+      error = String(failure?.message || failure);
+    }
+    // A later check (or an install that finished) has drawn already.
+    if (ticket !== cliChecking || !host?.contains(button)) return;
+    cliLast = { result, error };
+    if (recheck) recheck.disabled = false;
+    if (error) {
+      button.textContent = "Install CLI";
+      button.dataset.installed = "false";
+      button.classList.add("primary");
+      button.disabled = false;
+      cliSay(`Could not check the <code>wint</code> command: ${esc(error)}`, "bad");
+      drawCliTrouble(null, error);
+      return;
+    }
+    const ready = !result.problem;
+    button.dataset.installed = String(ready);
+    button.classList.remove("danger");
+    button.classList.toggle("primary", !ready);
+    if (result.packaged) {
+      // The alias belongs to the package: switched on and off in Settings.
+      button.textContent = ready ? "Manage in Windows Settings" : "Turn on the wint alias";
+      button.dataset.packaged = "true";
+    } else {
+      button.textContent = ready ? "Remove CLI from PATH" : result.installed ? "Repair" : "Install CLI";
+      button.dataset.packaged = "false";
+    }
+    button.disabled = false;
+    cliSay(ready
+      ? `Ready · <code>${esc(result.path)}</code> · terminals opened from now on find <code>wint</code>`
+      : esc(result.problem), ready ? "ok" : "warn");
+    drawCliTrouble(result, "");
+  }
+
+  async function cliToggle(button) {
+    const installed = button.dataset.installed === "true";
+    if (button.dataset.packaged === "true") return cliOpenAliases(button);
+    button.disabled = true;
+    button.textContent = installed ? "Removing…" : "Installing…";
+    cliSay(installed ? "Removing <code>wint</code> from your PATH…" : "Copying <code>wint.exe</code> and adding it to your PATH…", "");
+    try {
+      const result = await work("cli-install", installed ? "Removing the wint command" : "Installing the wint command",
+        withLimit(invoke(installed ? "cli_uninstall" : "cli_install"), CLI_CHECK_LIMIT, installed ? "Removing the CLI" : "Installing the CLI"));
+      cliChecking++;
+      await refreshCliPage(result);
+    } catch (failure) {
+      const error = String(failure?.message || failure);
+      cliChecking++;
+      cliLast = { result: cliLast?.result, error };
+      button.disabled = false;
+      button.textContent = installed ? "Remove CLI from PATH" : "Try again";
+      cliSay(`${installed ? "Removing" : "Installing"} did not work: ${esc(error)}`, "bad");
+      drawCliTrouble(cliLast.result, error);
+    }
+  }
+
+  async function cliOpenAliases(button) {
+    try {
+      await invoke("cli_open_alias_settings");
+      cliSay("Settings is open: under App execution aliases, switch on <b>wint</b> for WinT, then press Check again.", "");
+    } catch (failure) {
+      cliSay(esc(String(failure)), "bad");
+    }
+    if (button) button.disabled = false;
+  }
+
+  async function cliAdmin(button) {
+    button.disabled = true;
+    cliSay("Waiting for the administrator prompt…", "");
+    try {
+      await work("cli-admin", "Opening an administrator terminal", invoke("cli_admin_terminal"));
+      cliSay("The administrator terminal is open. It walks through each step and stays open; press Check again when it is done.", "");
+    } catch (failure) {
+      cliSay(esc(String(failure)), "bad");
+    } finally {
+      button.disabled = false;
     }
   }
   /*
@@ -1814,7 +1933,11 @@
   function click(event) {
     const helpTool=event.target.closest('[data-help-tool]');if(helpTool){window.wintShell?.openTool(helpTool.dataset.helpTool);return;}
     const cliCopy=event.target.closest('[data-cli-copy]');if(cliCopy){window.wintCopy.copy(cliCopy.dataset.cliCopy,cliCopy).catch(()=>{});return;}
-    const cliToggle=event.target.closest('[data-cli-toggle]');if(cliToggle){const installed=cliToggle.dataset.installed==='true';cliToggle.disabled=true;cliToggle.textContent=installed?'Removing…':'Installing…';invoke(installed?'cli_uninstall':'cli_install').then((result)=>{refreshCliPage(result);if(!installed)showCliPathSaved(result);}).catch(()=>{cliToggle.disabled=false;cliToggle.textContent=installed?'Remove CLI from PATH':'Install CLI';});return;}
+    const cliToggleButton=event.target.closest('[data-cli-toggle]');if(cliToggleButton){cliToggle(cliToggleButton);return;}
+    if(event.target.closest('[data-cli-recheck]')){refreshCliPage();return;}
+    const cliAdminButton=event.target.closest('[data-cli-admin]');if(cliAdminButton){cliAdmin(cliAdminButton);return;}
+    if(event.target.closest('[data-cli-aliases]')){cliOpenAliases(null);return;}
+    if(event.target.closest('[data-cli-copy-report]')){navigator.clipboard.writeText(cliReport()).then(()=>cliSay('Details copied.','ok'),()=>cliSay('Could not copy the details.','bad'));return;}
     if (event.target.closest("[data-close-win]")) return window.wintShell?.openTool("overview");
     const pop = event.target.closest("[data-popout-tool]");
     if (pop) return window.wintShell?.popOutTool?.(pop.dataset.popoutTool);

@@ -6103,3 +6103,9 @@ body.projects-window #status-term-popout{display:none!important}
    what it is doing - or what failed - is said there instead of nowhere. */
 body.tool-popout .pop-status{height:26px;flex:0 0 auto}
 body.tool-popout .pop-status .activity{padding:0 12px;font-size:11.5px;gap:12px}
+/* CLI page: what the check found, and the way out of whatever failed. */
+.cli-help-page>[data-cli-status]{margin-bottom:10px}.cli-help-actions{flex-wrap:wrap}
+.cli-trouble{margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg1)}.cli-trouble>header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.cli-trouble-error{margin:0 0 8px;color:var(--red);font-size:12px;user-select:text}.cli-trouble-hint{margin:8px 0 10px;color:var(--dim);font-size:11.5px}
+.cli-checks{list-style:none;margin:0;padding:0;display:grid;gap:6px}.cli-checks li{display:flex;gap:8px;align-items:flex-start}.cli-checks li>.ms{font-size:16px}.cli-checks li.ok>.ms{color:var(--green)}.cli-checks li.bad>.ms{color:var(--red)}
+.cli-checks span{display:grid;min-width:0}.cli-checks small{color:var(--dim);font-size:11px;overflow-wrap:anywhere;user-select:text}

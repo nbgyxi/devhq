@@ -879,10 +879,28 @@ async fn autostart_set(
 }
 
 #[tauri::command]
-async fn cli_status() -> Result<cli_registration::CliStatus, String> {
-    off_thread(cli_registration::status)
+async fn cli_status(app: AppHandle) -> Result<cli_registration::CliStatus, String> {
+    off_thread(move || cli_registration::diagnose(&app))
         .await
         .unwrap_or_else(|| Err("Could not inspect the CLI registration.".into()))
+}
+
+/// Opens Windows' App execution aliases page, where the Store build's `wint`
+/// alias is switched on.
+#[tauri::command]
+async fn cli_open_alias_settings() -> Result<(), String> {
+    off_thread(cli_registration::open_alias_settings)
+        .await
+        .unwrap_or_else(|| Err("Could not open Windows Settings.".into()))
+}
+
+/// Opens an elevated PowerShell that installs and tests the `wint` command
+/// step by step, and stays open with whatever failed.
+#[tauri::command]
+async fn cli_admin_terminal(app: AppHandle) -> Result<(), String> {
+    off_thread(move || cli_registration::open_admin_terminal(&app))
+        .await
+        .unwrap_or_else(|| Err("Could not open the administrator terminal.".into()))
 }
 
 #[tauri::command]
@@ -3321,7 +3339,18 @@ struct CockpitConnect {
 }
 
 fn cockpit_connect_snapshot() -> Result<CockpitConnect, String> {
-    let cli = cli_registration::status()?;
+    let mut cli = cli_registration::status()?;
+    // The Store build's `wint` is an app alias, which Claude Desktop cannot be
+    // pointed at by path; it gets the private copy (`ensure_copy`) instead.
+    if cli.packaged {
+        let copy = std::env::var_os("LOCALAPPDATA")
+            .map(|local| PathBuf::from(local).join("WinT").join("bin").join("wint.exe"))
+            .ok_or("Windows did not provide LOCALAPPDATA.")?;
+        cli.installed = copy.is_file() || cli.installed;
+        if copy.is_file() {
+            cli.path = copy.display().to_string();
+        }
+    }
     let cli_path = shells::seen_from_outside(Path::new(&cli.path));
     Ok(CockpitConnect {
         dir: cockpit::dir()?.display().to_string(),
@@ -3345,13 +3374,17 @@ async fn cockpit_connect_info() -> Result<CockpitConnect, String> {
 #[tauri::command]
 async fn cockpit_connect_claude(app: AppHandle) -> Result<CockpitConnect, String> {
     off_thread(move || {
-        if cli_registration::status()?.installed {
-            cli_registration::refresh(&app)?;
+        let exe = if shells::is_packaged() {
+            cli_registration::ensure_copy(&app)?
         } else {
-            cli_registration::install(app)?;
-        }
-        let cli = cli_registration::status()?;
-        cockpit::connect_claude(&shells::seen_from_outside(Path::new(&cli.path)))?;
+            if cli_registration::status()?.installed {
+                cli_registration::refresh(&app)?;
+            } else {
+                cli_registration::install(app)?;
+            }
+            PathBuf::from(cli_registration::status()?.path)
+        };
+        cockpit::connect_claude(&shells::seen_from_outside(&exe))?;
         cockpit_connect_snapshot()
     })
     .await
@@ -4143,6 +4176,8 @@ pub fn run() {
             autostart_set,
             cli_install,
             cli_uninstall,
+            cli_open_alias_settings,
+            cli_admin_terminal,
             assistant_status,
             assistant_cloud_status,
             assistant_cloud_configure,
@@ -4633,6 +4668,8 @@ pub fn run() {
         autostart_set,
         cli_install,
         cli_uninstall,
+        cli_open_alias_settings,
+        cli_admin_terminal,
         assistant_status,
         assistant_cloud_status,
         assistant_cloud_configure,

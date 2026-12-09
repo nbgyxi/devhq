@@ -16,6 +16,19 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.199.1",
+      title: "The wint command check always answers, and says what is wrong",
+      date: "2026-12-09",
+      changes: [
+        ["fix", "The CLI page could stay on Checking… for good. The check no longer starts PowerShell: it reads your PATH from the registry and gives up with a message after 15 seconds."],
+        ["fix", "Install could finish at once and change nothing, with no message. Every failure is now shown, and after installing WinT checks again that a new terminal would really find wint."],
+        ["fix", "In the Store version, the wint command now works as a Windows app alias. Before, the copy went into a folder that only WinT can see, so terminals never found it."],
+        ["new", "The CLI page lists each check it made and has a Troubleshoot as administrator button. It opens an elevated PowerShell that installs and tests wint step by step and stays open with anything that failed. Copy details puts the results on the clipboard."],
+        ["better", "When the wint check fails, Settings shows the reason and a Troubleshoot link to the CLI page."],
+        ["fix", "Saving your PATH keeps entries such as %USERPROFILE% as they were, instead of writing them out in full."],
+      ],
+    },
+    {
       version: "0.199.0",
       title: "WinT no longer crashes or hangs quietly: it says what went wrong and carries on",
       date: "2026-12-08",

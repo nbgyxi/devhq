@@ -12,8 +12,10 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
-  IgnorableNamespaces="uap uap3 rescap desktop">
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  IgnorableNamespaces="uap uap3 uap5 rescap desktop desktop4">
 
   <Identity
     Name="{{IDENTITY_NAME}}"
@@ -63,6 +65,20 @@
              claim is part of the package and the shell honours it.
              The parameter is the URL as one quoted argument, matching
              `open_command` in browser_assoc.rs. -->
+        <!-- The `wint` command. A package's writes under AppData land in its
+             own private folder, so the unpackaged route - copy wint.exe into
+             %LOCALAPPDATA%\WinT\bin and add that to PATH - leaves terminals
+             pointing at a folder that is empty for them. An alias is how a
+             package puts a command on PATH: Windows places it in
+             %LOCALAPPDATA%\Microsoft\WindowsApps, which is on PATH already.
+             Console, so it runs inside the terminal that typed it.
+             src-tauri/src/cli_registration.rs checks for it. -->
+        <uap5:Extension Category="windows.appExecutionAlias" Executable="wint-cli.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias desktop4:Subsystem="console">
+            <uap5:ExecutionAlias Alias="wint.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+
         <uap3:Extension Category="windows.protocol">
           <uap3:Protocol Name="http" Parameters="&quot;%1&quot;">
             <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>

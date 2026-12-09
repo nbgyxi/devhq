@@ -7884,21 +7884,32 @@ async function refreshCliSetting(status = null) {
   const button = host?.querySelector("#setting-cli-toggle");
   const label = host?.querySelector("#setting-cli-status");
   if (!button || !label) return;
+  const troubleshoot = ` <a href="#" data-setting-cli-troubleshoot>Troubleshoot</a>`;
   try {
-    status ||= await invoke("cli_status");
-    const enabled = status.installed && status.onPath;
+    // Never wait for good: a check that does not answer is reported as such.
+    status ||= await Promise.race([
+      invoke("cli_status"),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Checking the wint command took longer than 15 seconds.")), 15000)),
+    ]);
+    const enabled = !status.problem;
     button.dataset.installed = String(enabled);
-    button.textContent = enabled ? "Remove from PATH" : "Install CLI";
+    button.dataset.packaged = String(Boolean(status.packaged));
+    button.textContent = status.packaged ? "Open CLI" : enabled ? "Remove from PATH" : "Install CLI";
     button.classList.remove("danger");
     button.classList.toggle("primary", !enabled);
     button.disabled = false;
     label.innerHTML = enabled
-      ? `<code>wint</code> is available in new terminals. Installed at <code>${esc(status.path)}</code>.`
-      : `Install the CLI and add it to your user PATH. No administrator access is needed.`;
+      ? `<code>wint</code> is available in new terminals at <code>${esc(status.path)}</code>.`
+      : status.packaged
+        ? `${esc(status.problem)}${troubleshoot}`
+        : status.installed || status.onPath
+          ? `${esc(status.problem)}${troubleshoot}`
+          : `Install the CLI and add it to your user PATH. No administrator access is needed.`;
   } catch (error) {
-    button.disabled = true;
-    button.textContent = "Unavailable";
-    label.textContent = String(error);
+    button.disabled = false;
+    button.dataset.packaged = "true"; // sends the click to the CLI page
+    button.textContent = "Troubleshoot";
+    label.textContent = String(error?.message || error);
   }
 }
 
@@ -9115,8 +9126,15 @@ function wireShell() {
       el["settings-host"].querySelector(`[data-hotkey-record="${CSS.escape(state.hotkeyRecording)}"]`)?.focus();
     }
     else if (e.target.closest("#setting-reset")) armReset(e.target.closest("#setting-reset"));
+    else if (e.target.closest("[data-setting-cli-troubleshoot]")) {
+      e.preventDefault();
+      openWindowsTool("cli");
+    }
     else if (e.target.closest("#setting-cli-toggle")) {
       const button = e.target.closest("#setting-cli-toggle");
+      // The Store build's command is an app alias; the CLI page explains and
+      // switches it. A check that failed goes there too, for its troubleshooting.
+      if (button.dataset.packaged === "true") return void openWindowsTool("cli");
       const installed = button.dataset.installed === "true";
       button.disabled = true;
       button.textContent = installed ? "Removing…" : "Installing…";
@@ -9125,9 +9143,9 @@ function wireShell() {
         await refreshCliSetting(status);
       } catch (error) {
         const label = el["settings-host"].querySelector("#setting-cli-status");
-        if (label) label.textContent = String(error);
+        if (label) label.innerHTML = `${esc(String(error))} <a href="#" data-setting-cli-troubleshoot>Troubleshoot</a>`;
         button.disabled = false;
-        button.textContent = installed ? "Remove from PATH" : "Install CLI";
+        button.textContent = installed ? "Remove from PATH" : "Try again";
       }
     }
     else if (e.target.closest("[data-setting-awake-day]")) {
