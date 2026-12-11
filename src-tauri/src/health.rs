@@ -89,7 +89,10 @@ pub(crate) fn stamp() -> String {
 /// in a queue when that happens is a line lost. A panic, a restart or the exit
 /// on the drawing thread is written straight away for the same reason.
 pub fn record(kind: &str, text: impl AsRef<str>) {
-    let mut line = format!("{} {:<9} {}\n", stamp(), kind, text.as_ref());
+    // The rail's process writes to the same file, and says so on every line:
+    // a freeze is only explained by knowing whose thread it was.
+    let who = if crate::rail::is_rail() { "rail: " } else { "" };
+    let mut line = format!("{} {:<9} {}{}\n", stamp(), kind, who, text.as_ref());
     // Lines that come right before the process ends - a panic, a restart, the
     // way out - are written straight away even here: queued, they would
     // still be in the queue when the process is gone.
@@ -562,6 +565,70 @@ fn gui_state() -> String {
     parts.join(", ")
 }
 
+/// End a window menu that holds the drawing thread with nothing on screen.
+///
+/// A lone Alt reaching a window with no menu bar opens its system menu
+/// without drawing it. Windows then runs the menu's own message loop until the
+/// next key or click, WinT's event loop does not turn, and every WinT window -
+/// the rail included - is dead to the user, who has no menu to close because
+/// none is showing. That held WinT for 66 seconds once.
+///
+/// Only that case is touched: a menu someone opened on purpose draws a popup
+/// (class `#32768`) on this thread, and while one is visible this does
+/// nothing. Returns whether it cancelled anything.
+pub fn cancel_invisible_menu() -> bool {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetClassNameW, GetGUIThreadInfo, IsWindowVisible, PostMessageW,
+        GUITHREADINFO, GUI_INMENUMODE, WM_CANCELMODE,
+    };
+    let thread = MAIN_THREAD.load(Ordering::SeqCst);
+    if thread == 0 {
+        return false;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_err()
+        || info.flags.0 & GUI_INMENUMODE.0 == 0
+        || info.hwndMenuOwner.0.is_null()
+    {
+        return false;
+    }
+    unsafe extern "system" fn visible_menu(hwnd: HWND, found: LPARAM) -> BOOL {
+        let mut class = [0u16; 16];
+        let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        if &class[..len] == "#32768".encode_utf16().collect::<Vec<_>>().as_slice()
+            && IsWindowVisible(hwnd).as_bool()
+        {
+            *(found.0 as *mut bool) = true;
+            return false.into();
+        }
+        true.into()
+    }
+    let mut showing = false;
+    unsafe {
+        let _ = EnumThreadWindows(
+            thread,
+            Some(visible_menu),
+            LPARAM(std::ptr::addr_of_mut!(showing) as isize),
+        );
+    }
+    if showing {
+        return false;
+    }
+    // Posted, so the menu's own loop picks it up; DefWindowProc ends menu
+    // processing on WM_CANCELMODE.
+    unsafe {
+        PostMessageW(Some(info.hwndMenuOwner), WM_CANCELMODE, WPARAM(0), LPARAM(0)).is_ok()
+    }
+}
+
+/// How long an invisible menu may hold the drawing thread before it is ended.
+const INVISIBLE_MENU_AFTER: Duration = Duration::from_millis(400);
+
 /// What the call was, whether the drawing thread made it, and when it began.
 type NativeCall = (&'static str, bool, Instant);
 static NATIVE: Mutex<Option<HashMap<u64, NativeCall>>> = Mutex::new(None);
@@ -679,6 +746,7 @@ pub fn watch(app: tauri::AppHandle) {
                 // freeze most worth having a line for.
                 let deadline = asked + Duration::from_secs(10);
                 let mut drag_cancelled = false;
+                let mut menu_cancelled = false;
                 loop {
                     // Before the deadline test: a sleep overshoots the
                     // deadline too, and must not be counted as a stall.
@@ -692,6 +760,21 @@ pub fn watch(app: tauri::AppHandle) {
                     tick = Instant::now();
                     if answered.load(Ordering::SeqCst) || Instant::now() >= deadline {
                         break;
+                    }
+                    // Well before anything else here: a menu nobody can see is
+                    // never what the user wants, and it freezes the rail too.
+                    if !menu_cancelled
+                        && asked.elapsed() >= INVISIBLE_MENU_AFTER
+                        && cancel_invisible_menu()
+                    {
+                        menu_cancelled = true;
+                        record(
+                            "menu",
+                            format!(
+                                "a window menu with nothing on screen held the window for {} ms — ended it",
+                                asked.elapsed().as_millis()
+                            ),
+                        );
                     }
                     // Long enough that only the user can say whether to wait.
                     if let Some(since) = stuck_since {

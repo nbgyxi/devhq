@@ -783,7 +783,7 @@ pub async fn media_focus(
         return if found.1 {
             Ok(())
         } else {
-            crate::appbar::sidebar_activate(found.0).await
+            crate::appbar::sidebar_activate(found.0).await.map(|_| ())
         };
     }
     let target = launch_target

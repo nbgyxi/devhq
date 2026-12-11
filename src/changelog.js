@@ -16,6 +16,17 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.202.0",
+      title: "The docked sidebar answers on its own",
+      date: "2026-12-11",
+      changes: [
+        ["new", "The docked sidebar runs in a WinT process of its own. Whatever the rest of WinT is busy with, the sidebar keeps answering clicks. It closes when WinT does, and if it ever ends on its own while docked, WinT puts the taskbar back and docks it again."],
+        ["better", "A click on a window in the sidebar shows straight away. A switch that takes a moment pulses on the row until it is done, and one Windows refuses is reported at the foot of the sidebar."],
+        ["fix", "Switching to a window from the sidebar could leave WinT frozen for a minute or more, most often during an administrator PC Detective scan. The key press WinT sends to get past Windows' focus lock could open an invisible window menu, and WinT waited behind it until the next click."],
+        ["fix", "If an invisible window menu does catch WinT, from any cause, it is now closed within half a second."],
+      ],
+    },
+    {
       version: "0.201.1",
       title: "The wint command check always answers, and says what is wrong",
       date: "2026-12-09",
@@ -76,6 +87,7 @@ window.wintChangelog = (() => {
     {
       version: "0.200.18",
       title: "Torrent notices stay put",
+      buildChecksum: "dea57fe756a4c6fe187d90409a9d9892aea15eecc7b56222a6c8839e2e9fbbbe",
       date: "2026-12-08",
       changes: [
         ["fix", "A Torrents notice cleared itself after six seconds, so a message read late was gone. Notices now sit in a footer along the bottom and stay until the next one."],

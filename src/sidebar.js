@@ -5,7 +5,17 @@
 // page does is draw the rail and ask the backend to change edge or to undock.
 (() => {
   "use strict";
-  const invoke = window.__TAURI__.core.invoke;
+  // The rail is drawn by a WinT process of its own, so nothing the rest of
+  // WinT is doing can hold up a click on it (see rail.rs). The few commands
+  // that open WinT's own windows are passed to WinT; everything else the rail
+  // does in its own process.
+  const IN_WINT = new Set([
+    "search_show", "clipboard_picker_show", "calendar_show", "calendar_hide", "calendar_visible",
+    "focus_mode_state", "focus_mode_toggle", "sidebar_open_terminal",
+  ]);
+  const invoke = (cmd, args) => IN_WINT.has(cmd)
+    ? window.__TAURI__.core.invoke("rail_forward", { cmd, args: args || {} })
+    : window.__TAURI__.core.invoke(cmd, args);
 
   // ---- state the rail must not lose --------------------------------------------
   // The order of the rows, the pinned apps and the dividers are all things the
@@ -1103,10 +1113,33 @@
     // A pinned app that is not running has no window to switch to; its row
     // starts it instead.
     if (button.dataset.pin) return launchPin(button);
-    invoke("sidebar_activate", { id: button.dataset.window })
-      .catch(() => {})
-      .finally(refreshWindows);
+    activate(button);
   });
+
+  // A click answers in the frame it lands in, whatever the rest of WinT is
+  // doing: the row takes (or, for the active window, gives up) the accent bar
+  // at once, as Windows will show it, and the real list corrects it after.
+  // A switch still not done a moment later says so on the row, and one that
+  // Windows refused says so in the readout, so no click looks ignored.
+  const SLOW_SWITCH_MS = 350;
+  function activate(button) {
+    const minimizing = button.classList.contains("active");
+    for (const other of list.querySelectorAll(".bar-win.active")) other.classList.remove("active");
+    if (!minimizing) button.classList.add("active");
+    button.classList.add("pressed");
+    const slow = setTimeout(() => button.classList.add("waiting"), SLOW_SWITCH_MS);
+    const title = button.querySelector("small")?.textContent || "That window";
+    invoke("sidebar_activate", { id: button.dataset.window })
+      .then((outcome) => {
+        if (outcome === "behind") say(`Windows kept ${title} from coming forward`);
+      })
+      .catch((error) => say(error))
+      .finally(() => {
+        clearTimeout(slow);
+        button.classList.remove("pressed", "waiting");
+        refreshWindows();
+      });
+  }
 
   // ---- right-click menu -------------------------------------------------------
   // The taskbar's own right-click, approximated: the app's name starts another

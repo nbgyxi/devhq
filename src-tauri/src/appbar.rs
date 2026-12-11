@@ -201,7 +201,7 @@ unsafe fn reclaim(hwnd: HWND) {
     }
 }
 
-#[derive(Serialize, Clone, Default)]
+#[derive(Serialize, serde::Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarState {
     pub docked: bool,
@@ -1142,26 +1142,44 @@ fn remember_geometry(edge: String, width: u32) {
 pub(crate) fn dock_at_start(app: AppHandle) {
     std::thread::spawn(move || {
         recover_taskbar();
-        if let Some(saved) = geometry_file().and_then(|file| load_json_durably(&file)) {
-            apply(
-                saved["edge"].as_str().map(str::to_string),
-                saved["width"].as_u64().map(|width| width as u32),
-            );
-        }
-        let settings = load_settings();
-        if settings["dockOnStart"].as_bool() != Some(true) {
+        if load_settings()["dockOnStart"].as_bool() != Some(true) {
             return;
         }
-        let hide = settings["hideTaskbar"].as_bool().unwrap_or(true);
-        let completely = settings["hideTaskbarCompletely"].as_bool().unwrap_or(false);
-        let _ = tauri::async_runtime::block_on(sidebar_open(
-            app,
-            None,
-            None,
-            Some(hide),
-            Some(completely),
-        ));
+        dock_with_saved_settings(app);
     });
+}
+
+/// Dock again after the rail's process ended while docked. See `rail.rs`.
+pub(crate) fn dock_again(app: AppHandle) {
+    std::thread::spawn(move || dock_with_saved_settings(app));
+}
+
+/// Dock, as the saved settings ask, from a thread that may wait. The edge and
+/// width come from the rail's own `restore_geometry`.
+fn dock_with_saved_settings(app: AppHandle) {
+    let settings = load_settings();
+    let hide = settings["hideTaskbar"].as_bool().unwrap_or(true);
+    let completely = settings["hideTaskbarCompletely"].as_bool().unwrap_or(false);
+    if let Err(error) = tauri::async_runtime::block_on(sidebar_open(
+        app,
+        None,
+        None,
+        Some(hide),
+        Some(completely),
+    )) {
+        crate::health::record("rail", format!("could not dock the sidebar: {error}"));
+    }
+}
+
+/// Put back the edge and width the rail was last left at. Run by the rail's
+/// process as it starts.
+pub(crate) fn restore_geometry() {
+    if let Some(saved) = geometry_file().and_then(|file| load_json_durably(&file)) {
+        apply(
+            saved["edge"].as_str().map(str::to_string),
+            saved["width"].as_u64().map(|width| width as u32),
+        );
+    }
 }
 
 /// Open the Start menu, exactly as pressing the Windows key does.
@@ -1466,10 +1484,43 @@ fn apply(edge: Option<String>, width: Option<u32>) {
     }
 }
 
+// The rail is drawn by a process of its own (see `rail.rs`), and the dock
+// belongs to that process. In WinT each of the four dock commands below asks
+// the rail; in the rail the `_here` version beside it does the work.
+
 #[tauri::command]
-pub async fn sidebar_state() -> SidebarState {
+pub async fn sidebar_state(app: AppHandle) -> SidebarState {
+    if !crate::rail::is_rail() {
+        if let Ok(Some(state)) = crate::rail::ask(&app, "state", serde_json::json!({}), false).await {
+            return state;
+        }
+    }
+    state_here().await
+}
+
+pub(crate) async fn state_here() -> SidebarState {
     // `state` asks Explorer for the taskbar's state, which can take seconds.
     off_thread(state).await.unwrap_or_default()
+}
+
+/// The same, from a thread that may wait.
+pub(crate) fn state_here_now() -> SidebarState {
+    state()
+}
+
+/// Rail and WinT each keep the settings they last saw; the other side's
+/// changes arrive as events.
+pub(crate) fn adopt_settings(settings: serde_json::Value) {
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(settings);
+}
+
+/// The rail's windows use a WebView2 browser of their own, so nothing WinT's
+/// browser is busy with can hold the rail up.
+fn rail_webview_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_local_data_dir()
+        .ok()
+        .map(|dir| dir.join("RailWebView"))
 }
 
 /// Draw a cheap, click-through outline at the width a sidebar drag would use.
@@ -1507,10 +1558,13 @@ pub async fn sidebar_resize_preview(app: AppHandle, width: Option<u32>) -> Resul
 
     let preview = match app.get_webview_window(LABEL) {
         Some(preview) => preview,
-        None => WebviewWindowBuilder::new(
+        None => with_rail_webview(
             &app,
-            LABEL,
-            WebviewUrl::App("sidebar-resize-preview.html".into()),
+            WebviewWindowBuilder::new(
+                &app,
+                LABEL,
+                WebviewUrl::App("sidebar-resize-preview.html".into()),
+            ),
         )
         .title("Sidebar size preview")
         .inner_size(width, size.height)
@@ -1538,9 +1592,50 @@ pub async fn sidebar_resize_preview(app: AppHandle, width: Option<u32>) -> Resul
     preview.show().map_err(|e| e.to_string())
 }
 
-/// Dock the sidebar to a screen edge, building its window the first time.
+fn with_rail_webview<'a>(
+    app: &AppHandle,
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    match rail_webview_dir(app) {
+        Some(dir) => builder.data_directory(dir),
+        None => builder,
+    }
+}
+
+fn dock_args(
+    edge: Option<String>,
+    width: Option<u32>,
+    hide_taskbar: Option<bool>,
+    hide_completely: Option<bool>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "edge": edge,
+        "width": width,
+        "hideTaskbar": hide_taskbar,
+        "hideCompletely": hide_completely,
+    })
+}
+
+/// Dock the sidebar to a screen edge, starting the rail's process first.
 #[tauri::command]
 pub async fn sidebar_open(
+    app: AppHandle,
+    edge: Option<String>,
+    width: Option<u32>,
+    hide_taskbar: Option<bool>,
+    hide_completely: Option<bool>,
+) -> Result<SidebarState, String> {
+    if crate::rail::is_rail() {
+        return open_here(app, edge, width, hide_taskbar, hide_completely).await;
+    }
+    let args = dock_args(edge, width, hide_taskbar, hide_completely);
+    crate::rail::ask(&app, "open", args, true)
+        .await?
+        .ok_or_else(|| "The sidebar did not start.".to_string())
+}
+
+/// Dock the sidebar to a screen edge, building its window the first time.
+pub(crate) async fn open_here(
     app: AppHandle,
     edge: Option<String>,
     width: Option<u32>,
@@ -1556,10 +1651,13 @@ pub async fn sidebar_open(
         None => {
             let build = app.clone();
             off_thread(move || {
-                WebviewWindowBuilder::new(
+                with_rail_webview(
                     &build,
-                    SIDEBAR_LABEL,
-                    WebviewUrl::App("sidebar.html".into()),
+                    WebviewWindowBuilder::new(
+                        &build,
+                        SIDEBAR_LABEL,
+                        WebviewUrl::App("sidebar.html".into()),
+                    ),
                 )
                 .title("WinT Sidebar")
                 .inner_size(f64::from(WIDTH.load(Ordering::SeqCst)), 720.0)
@@ -1583,6 +1681,7 @@ pub async fn sidebar_open(
     };
 
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    crate::rail::announce_window(hwnd);
     // Dock before showing: a window that appears centred and then jumps to the
     // edge is the flash this ordering exists to avoid. Docking only queues the
     // shell's side, so the wait for the window to reach the edge is here, off
@@ -1604,6 +1703,24 @@ pub async fn sidebar_open(
 /// hiding the taskbar's own windows too. Either one may be sent on its own.
 #[tauri::command]
 pub async fn sidebar_configure(
+    app: AppHandle,
+    edge: Option<String>,
+    width: Option<u32>,
+    hide_taskbar: Option<bool>,
+    hide_completely: Option<bool>,
+) -> Result<SidebarState, String> {
+    if crate::rail::is_rail() {
+        return configure_here(app, edge, width, hide_taskbar, hide_completely).await;
+    }
+    let args = dock_args(edge, width, hide_taskbar, hide_completely);
+    match crate::rail::ask(&app, "configure", args, false).await? {
+        Some(state) => Ok(state),
+        // Not docked: there is nothing to change until it is.
+        None => Ok(state_here().await),
+    }
+}
+
+pub(crate) async fn configure_here(
     app: AppHandle,
     edge: Option<String>,
     width: Option<u32>,
@@ -1641,6 +1758,23 @@ pub async fn sidebar_configure(
 /// holding an edge the shell still believes in.
 #[tauri::command]
 pub async fn sidebar_close(app: AppHandle) -> Result<SidebarState, String> {
+    if crate::rail::is_rail() {
+        return close_here(app).await;
+    }
+    match crate::rail::ask(&app, "close", serde_json::json!({}), false).await {
+        Ok(Some(state)) => Ok(state),
+        // Not running: nothing is docked.
+        Ok(None) => Ok(state_here().await),
+        // It ends its process as it answers; a reply that lost that race is
+        // still a close.
+        Err(_) if !crate::rail::running() => Ok(state_here().await),
+        Err(error) => Err(error),
+    }
+}
+
+/// Undock and close the rail. Its process ends with its window (see
+/// `rail::closed`).
+pub(crate) async fn close_here(app: AppHandle) -> Result<SidebarState, String> {
     if let Some(preview) = app.get_webview_window("sidebar-resize-preview") {
         let _ = preview.destroy();
     }
@@ -1700,7 +1834,7 @@ async fn changed(app: &AppHandle) -> SidebarState {
 unsafe fn bring_forward(hwnd: HWND) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VK_MENU,
+        VIRTUAL_KEY, VK_MENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetWindowLongW, IsIconic, SetForegroundWindow,
@@ -1725,15 +1859,25 @@ unsafe fn bring_forward(hwnd: HWND) -> bool {
     // Windows refuses the foreground to a process that did not receive the
     // last input — and the rail's click lands in WebView2's own process, so
     // the sidebar often does not count. Refused, it activates the window
-    // *behind* the others, or only flashes its taskbar button. A bare Alt tap
+    // *behind* the others, or only flashes its taskbar button. An Alt tap
     // makes this process the last to receive input, which is what the
     // foreground lock asks for (the same thing PowerToys does).
+    //
+    // The tap is masked: an unassigned key goes down and up between Alt's
+    // press and release. A bare Alt released lands in whichever window has
+    // the keyboard - often WinT's own, when the target is elevated and refuses
+    // - and Windows reads it as "open the window menu". A window with no menu
+    // bar then sits in an invisible system-menu loop until the next click or
+    // key, and WinT's event loop does not turn for as long: the 66-second
+    // freeze during an administrator PC Detective scan. Alt followed by another
+    // key is a chord, not a menu request (the same mask AutoHotkey uses).
     if !forward {
-        let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        const MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+        let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wVk: VK_MENU,
+                    wVk: vk,
                     wScan: 0,
                     dwFlags: flags,
                     time: 0,
@@ -1741,7 +1885,12 @@ unsafe fn bring_forward(hwnd: HWND) -> bool {
                 },
             },
         };
-        let tap = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+        let tap = [
+            key(VK_MENU, KEYBD_EVENT_FLAGS(0)),
+            key(MASK, KEYBD_EVENT_FLAGS(0)),
+            key(MASK, KEYEVENTF_KEYUP),
+            key(VK_MENU, KEYEVENTF_KEYUP),
+        ];
         let _ = SendInput(&tap, std::mem::size_of::<INPUT>() as i32);
         let _ = BringWindowToTop(hwnd);
         forward = SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd;
@@ -2235,7 +2384,12 @@ pub(crate) fn sidebar_window_handle(app: &AppHandle) -> isize {
 
 /// The docked sidebar's handle, or 0, for code with no `AppHandle` to hand.
 pub(crate) fn docked_handle() -> isize {
-    HOST.load(Ordering::SeqCst)
+    if crate::rail::is_rail() {
+        HOST.load(Ordering::SeqCst)
+    } else {
+        // Drawn by the rail's own process, which says which window it is.
+        crate::rail::peer_window()
+    }
 }
 
 /// A window's title and the path of the program behind it, whether or not it
@@ -2259,9 +2413,33 @@ pub(crate) unsafe fn window_app_key(hwnd: HWND) -> String {
 }
 
 fn sidebar_hwnd(app: &AppHandle) -> isize {
+    if !crate::rail::is_rail() {
+        return crate::rail::peer_window();
+    }
     app.get_webview_window(SIDEBAR_LABEL)
         .and_then(|window| window.hwnd().ok())
         .map_or(0, |hwnd| hwnd.0 as isize)
+}
+
+/// WinT's main window and whether it is on screen. In the rail's process that
+/// is another process's window, which WinT named when the rail started.
+///
+/// `get_window`, never `get_webview_window`: the latter answers with nothing as
+/// soon as the main window hosts an embedded tool, because a window only
+/// counts as a webview window while every webview on it carries the window's
+/// own label.
+fn wint_main_window(app: &AppHandle) -> Option<(isize, bool)> {
+    if crate::rail::is_rail() {
+        let raw = crate::rail::peer_window();
+        if raw == 0 {
+            return None;
+        }
+        let visible = unsafe { IsWindowVisible(HWND(raw as *mut c_void)).as_bool() };
+        return Some((raw, visible));
+    }
+    let window = app.get_window("main")?;
+    let raw = window.hwnd().ok()?.0 as isize;
+    Some((raw, window.is_visible().unwrap_or(true)))
 }
 
 /// Every window the taskbar would show, in Z-order (the most recently used
@@ -2276,9 +2454,7 @@ pub async fn sidebar_windows(app: AppHandle) -> Vec<OpenWindow> {
     // as long as a tool was open in it, was taken for one more popped-out tool,
     // and was filed on the rail under whichever tool it happened to be showing.
     MAIN_WINDOW.store(
-        app.get_window("main")
-            .and_then(|window| window.hwnd().ok())
-            .map_or(0, |hwnd| hwnd.0 as isize),
+        wint_main_window(&app).map_or(0, |(raw, _)| raw),
         Ordering::SeqCst,
     );
     off_thread(move || list_windows(sidebar))
@@ -2288,9 +2464,15 @@ pub async fn sidebar_windows(app: AppHandle) -> Vec<OpenWindow> {
 
 /// Bring a window forward, restoring it if minimized, or minimize it when it
 /// was already the active one — the taskbar's own click behaviour.
+///
+/// Answers what happened: `minimized`, `forward`, or `behind` when Windows
+/// would not give the window the foreground, so the rail can say so instead
+/// of leaving a click that seemingly did nothing.
 #[tauri::command]
-pub async fn sidebar_activate(id: String) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow, ShowWindow, SW_MINIMIZE};
+pub async fn sidebar_activate(id: String) -> Result<&'static str, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindow, ShowWindowAsync, SW_MINIMIZE,
+    };
     let raw: isize = id.parse().map_err(|_| "Not a window.".to_string())?;
     off_thread(move || unsafe {
         let hwnd = HWND(raw as *mut c_void);
@@ -2298,13 +2480,14 @@ pub async fn sidebar_activate(id: String) -> Result<(), String> {
             return Err("That window has closed.".to_string());
         }
         if !IsIconic(hwnd).as_bool() && LAST_FOREGROUND.load(Ordering::SeqCst) == raw {
-            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            // Async: a window that is not answering must not hold the answer.
+            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
             LAST_FOREGROUND.store(0, Ordering::SeqCst);
-            return Ok(());
+            return Ok("minimized");
         }
-        bring_forward(hwnd);
+        let forward = bring_forward(hwnd);
         LAST_FOREGROUND.store(raw, Ordering::SeqCst);
-        Ok(())
+        Ok(if forward { "forward" } else { "behind" })
     })
     .await
     .unwrap_or_else(|| Err("Could not switch windows.".into()))
@@ -3447,17 +3630,10 @@ pub async fn sidebar_tray_apps(app: AppHandle) -> Vec<TrayApp> {
     // one exception is the main window once it has gone to the tray — WinT is
     // then a tray app like any other, and a rail that shows every one of them
     // has to show itself too.
-    // `get_window`, never `get_webview_window`: the latter answers with
-    // nothing as soon as the main window hosts an embedded tool, because a
-    // window only counts as a webview window while every webview on it
-    // carries the window's own label. That is why this drew no row — the rail
-    // asked while a tool was open, and Tauri said WinT had no main window.
-    let main = app.get_window("main");
+    let main = wint_main_window(&app);
     let own_window = main
-        .as_ref()
-        .filter(|window| !window.is_visible().unwrap_or(true))
-        .and_then(|window| window.hwnd().ok())
-        .map(|hwnd| hwnd.0 as isize);
+        .filter(|(_, visible)| !visible)
+        .map(|(raw, _)| raw);
     // Said out loud, because this is the one row whose absence cannot be seen
     // by looking at the rail: there is no way to tell a WinT that decided not
     // to draw itself from a WinT that never asked.
@@ -3779,6 +3955,11 @@ pub async fn sidebar_reveal(
     if !own.is_empty()
         && exe.as_deref().map(str::to_ascii_lowercase).as_deref() == Some(own.as_str())
     {
+        if crate::rail::is_rail() {
+            return crate::rail::ask_wint("show_main", serde_json::json!({}))
+                .await
+                .map(|_| ());
+        }
         crate::show_main_window(&app);
         return Ok(());
     }

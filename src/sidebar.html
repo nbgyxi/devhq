@@ -76,6 +76,15 @@
   .bar-win.pinned img { filter: grayscale(1); }
   .bar-win.pinned:hover { opacity: 1; }
   .bar-win.pinned:hover img { filter: none; }
+  /* A click shows in the same frame; a switch Windows is slow to carry out
+     pulses its accent bar until it is done. */
+  .bar-win.pressed { background: var(--hover, #24241f); }
+  .bar-win.waiting::before {
+    content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px;
+    border-radius: 2px; background: var(--accent, #7cb7ff); animation: bar-wait .8s ease-in-out infinite alternate;
+  }
+  body[data-edge="right"] .bar-win.waiting::before { left: auto; right: 0; }
+  @keyframes bar-wait { from { opacity: 1; } to { opacity: .25; } }
   /* The row being dragged lifts off the list; everything else stops reacting. */
   .bar-win.dragging { background: var(--hover, #24241f); box-shadow: 0 4px 14px rgba(0,0,0,.45); z-index: 2; cursor: grabbing; }
   body.reordering, body.reordering * { cursor: grabbing !important; }

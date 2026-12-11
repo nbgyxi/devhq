@@ -56,6 +56,7 @@ mod picker;
 pub mod procs;
 mod recent;
 mod freeze_probe;
+mod rail;
 mod recovery;
 #[cfg(windows)]
 mod reg;
@@ -1363,9 +1364,29 @@ async fn startup_icon(exe: String) -> Option<String> {
     off_thread(move || startup::icon(&exe)).await.flatten()
 }
 
+/// Closing WinT from the rail is WinT's to do: the rail is a process of its
+/// own, and ending it would only end the rail. `None` for any other program,
+/// or when not asked from the rail.
+async fn closing_wint_from_rail(cmd: &'static str, exe: &str) -> Option<Result<String, String>> {
+    let own = std::env::current_exe()
+        .map(|path| path.to_string_lossy().to_ascii_lowercase())
+        .ok()?;
+    if !rail::is_rail() || exe.to_ascii_lowercase() != own {
+        return None;
+    }
+    Some(
+        rail::ask_wint(cmd, serde_json::json!({ "exe": exe }))
+            .await
+            .map(|answer| answer.as_str().unwrap_or("Closing WinT.").to_string()),
+    )
+}
+
 /// Close a program that is running now, by asking its windows to close.
 #[tauri::command]
 async fn startup_close(exe: String) -> Result<String, String> {
+    if let Some(answer) = closing_wint_from_rail("startup_close", &exe).await {
+        return answer;
+    }
     off_thread(move || startup::close(&exe))
         .await
         .unwrap_or_else(|| Err("Could not reach that program.".into()))
@@ -1378,6 +1399,9 @@ async fn startup_close(exe: String) -> Result<String, String> {
 /// they get from Quit.
 #[tauri::command]
 async fn startup_force_close(app: AppHandle, exe: String) -> Result<String, String> {
+    if let Some(answer) = closing_wint_from_rail("startup_force_close", &exe).await {
+        return answer;
+    }
     let own = std::env::current_exe()
         .map(|path| path.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
@@ -3991,6 +4015,14 @@ pub fn run() {
     recovery::before_start(&argv);
     let admin = term::admin_request(&argv);
     let is_admin = admin.is_some();
+    // A WinT started by WinT to draw the docked rail and nothing else (see
+    // `rail.rs`). Like the administrator terminal it must not take the
+    // single-instance lock: it would hand itself to the WinT that started it
+    // and exit.
+    let is_rail = !is_admin && rail::requested(&argv);
+    if is_rail {
+        rail::enter();
+    }
     // Windows opens a link by starting a whole new WinT with the URL on its
     // command line; that copy hands the URL to the WinT already running and
     // exits. In a debug build it is a console program with no console to
@@ -4007,7 +4039,7 @@ pub fn run() {
     // empty one of its own. The terminal is the window; that console is
     // nothing, so it is let go. A release build never had one.
     #[cfg(windows)]
-    if is_admin || carries_url {
+    if is_admin || carries_url || is_rail {
         unsafe {
             let _ = windows::Win32::System::Console::FreeConsole();
         }
@@ -4031,7 +4063,7 @@ pub fn run() {
         .manage(browser_rules::PendingUrls::default())
         .manage(SearchGlobalShortcut::default())
         .manage(ClipboardGlobalShortcut::default());
-    let builder = if admin.is_some() {
+    let builder = if admin.is_some() || is_rail {
         builder
     } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -4089,8 +4121,21 @@ pub fn run() {
             // asked to restart WinT after a crash it did not see coming. The
             // one-shot administrator terminal is meant to end, so it is not
             // brought back.
-            if admin.is_none() {
+            if admin.is_none() && !is_rail {
                 recovery::start();
+            }
+
+            // The rail: its own window and its line to WinT, and nothing else.
+            // WinT puts the taskbar and Focus mode right at its own start; the
+            // rail doing it too would undo what WinT had just asked of it.
+            #[cfg(windows)]
+            if is_rail {
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.destroy();
+                }
+                appbar::restore_geometry();
+                rail::serve(app.handle().clone())?;
+                return Ok(());
             }
 
             // A run that hid the taskbar and then died without undocking left
@@ -4142,7 +4187,10 @@ pub fn run() {
             start_wt_request_queue(app.handle().clone());
             clipboard::start(app.handle().clone());
             #[cfg(windows)]
-            appbar::dock_at_start(app.handle().clone());
+            {
+                rail::start_listening(app.handle());
+                appbar::dock_at_start(app.handle().clone());
+            }
             // Starts the keep-awake worker so a saved schedule opens its own
             // window from the moment WinT is up, whether or not anybody opens
             // the tool that wrote it.
@@ -4613,6 +4661,7 @@ pub fn run() {
             appbar::sidebar_reveal,
             appbar::sidebar_settings,
             appbar::sidebar_settings_set,
+            rail::rail_forward,
             tool_window::feedback_show,
             tool_window::feedback_hide,
             tool_window::search_show,
@@ -4681,6 +4730,17 @@ pub fn run() {
             github::github_api
         ])
         .on_window_event(move |window, event| {
+            // The rail's process is its window: when that goes, so does it.
+            // Its `main` was destroyed on purpose at startup and says nothing.
+            #[cfg(windows)]
+            if is_rail {
+                if window.label() == appbar::SIDEBAR_LABEL
+                    && matches!(event, tauri::WindowEvent::Destroyed)
+                {
+                    rail::closed(window.app_handle());
+                }
+                return;
+            }
             // What the main window is left in. Tool, workspace and terminal
             // windows report their own from the page that owns them; the main
             // window has no such page to trust, and this catches a minimize,
@@ -5028,7 +5088,17 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    app.run(|_app, event| {
+    app.run(move |_app, event| {
+        // The rail's process starts with no window (its `main` is destroyed
+        // before the rail's own is built), and Tauri ends a process whose last
+        // window has closed. It ends when its rail does instead, through
+        // `rail::closed`, which asks with an exit code.
+        if is_rail {
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = &event {
+                api.prevent_exit();
+            }
+            return;
+        }
         // The torrent engine is a child process, so it has to be told to go;
         // otherwise it outlives WinT and keeps seeding invisibly. Bounded like
         // the other exit chores: a stuck engine must not keep WinT alive.
