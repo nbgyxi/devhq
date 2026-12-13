@@ -76,6 +76,20 @@
   .bar-win.pinned img { filter: grayscale(1); }
   .bar-win.pinned:hover { opacity: 1; }
   .bar-win.pinned:hover img { filter: none; }
+  /* The X that closes a window, on the row's far side, under the pointer only
+     so the rail stays quiet. Too narrow a rail has no room for it beside the
+     icon; the right-click menu still closes. */
+  .bar-close {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    display: none; width: 18px; height: 18px; border-radius: 4px;
+    font-size: 15px; line-height: 18px; text-align: center; color: var(--muted, #a3a29a);
+  }
+  .bar-win:hover .bar-close { display: block; }
+  .bar-close:hover { background: var(--line, #2a2a27); color: var(--text, #ecebe6); }
+  body.reordering .bar-close { display: none !important; }
+  @media (max-width: 110px) { .bar-close { display: none !important; } }
+  .bar-win:hover small { padding-right: 20px; }
+  .bar-win.closing { opacity: .4; pointer-events: none; }
   /* A click shows in the same frame; a switch Windows is slow to carry out
      pulses its accent bar until it is done. */
   .bar-win.pressed { background: var(--hover, #24241f); }

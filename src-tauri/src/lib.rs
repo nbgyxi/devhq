@@ -66,6 +66,8 @@ mod screenshot;
 mod security_audit;
 #[cfg(windows)]
 mod shells;
+#[cfg(windows)]
+mod single_instance;
 mod stall_watch;
 pub mod startup;
 mod suggest;
@@ -4063,13 +4065,12 @@ pub fn run() {
         .manage(browser_rules::PendingUrls::default())
         .manage(SearchGlobalShortcut::default())
         .manage(ClipboardGlobalShortcut::default());
-    let builder = if admin.is_some() || is_rail {
-        builder
-    } else {
-        builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            deliver_tool_arg(app, &args);
-        }))
-    };
+    // One WinT per session (see `single_instance.rs`). The administrator
+    // terminal and the rail are WinTs started by WinT, and stay out of it.
+    #[cfg(windows)]
+    if admin.is_none() && !is_rail && !single_instance::claim(&argv) {
+        std::process::exit(0);
+    }
     let builder = builder
         // Every webview, whichever module builds it, gets its renderer
         // watched and is reloaded when that renderer dies.
@@ -4309,6 +4310,10 @@ pub fn run() {
             // Until now every move and resize is WinT placing the window itself,
             // and saving those would write the defaults back over what was saved.
             MAIN_GEOMETRY_READY.store(true, Ordering::Relaxed);
+            // Command lines other copies handed over while this one was
+            // starting, and every one from now on.
+            #[cfg(windows)]
+            single_instance::attach(app.handle().clone());
             Ok(())
         });
 

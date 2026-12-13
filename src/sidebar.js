@@ -962,7 +962,15 @@
     badge.className = "bar-app-badge";
     badge.hidden = true;
     badge.setAttribute("aria-hidden", "true");
-    button.append(img, glyph, label, badge);
+    // Closes the window in one click, as its own X would. A span, not a
+    // button: a button cannot sit inside the row's own button.
+    const close = document.createElement("span");
+    close.className = "bar-close ms";
+    close.dataset.close = "";
+    close.setAttribute("role", "button");
+    close.title = "Close window";
+    close.textContent = "close";
+    button.append(img, glyph, label, badge, close);
     return { button, img, glyph, label, badge, app: win.app, workspace: win.workspace || "" };
   }
 
@@ -1113,6 +1121,13 @@
     // A pinned app that is not running has no window to switch to; its row
     // starts it instead.
     if (button.dataset.pin) return launchPin(button);
+    if (event.target.closest("[data-close]")) {
+      // Dimmed at once. An app that asks "save changes?" first, or refuses,
+      // gets its row back after a moment.
+      button.classList.add("closing");
+      setTimeout(() => button.classList.remove("closing"), 3000);
+      return windowCommand(button, button.dataset.window, "close");
+    }
     activate(button);
   });
 

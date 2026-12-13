@@ -16,6 +16,16 @@
 window.wintChangelog = (() => {
   const releases = [
     {
+      version: "0.202.1",
+      title: "One WinT at a time, and close from the sidebar",
+      buildChecksum: "88d8c6250556ae97255518c823d7fbda69885a8d979bb2461069b583cb8d87ed",
+      date: "2026-12-11",
+      changes: [
+        ["fix", "WinT could run two or three times at once, each copy docking its own sidebar. After one WinT got stuck while closing, every later start, from a link, the Start menu or the Store build next to a dev build, ran as a new WinT instead of handing over to the one already running. A copy now hands over whenever a WinT answers, and takes over the hand-over itself when the one before it no longer does."],
+        ["new", "Hovering a window in the sidebar shows a small X on its right. Click it to close that window."],
+      ],
+    },
+    {
       version: "0.202.0",
       title: "The docked sidebar answers on its own",
       date: "2026-12-11",
